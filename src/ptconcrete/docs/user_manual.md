@@ -40,6 +40,27 @@ ptconcrete verify                      # run the built-in verification suite
 
 Open `slab.html` in any browser. No internet connection is needed.
 
+### Installing on your computer (no command line needed)
+
+1. Install **Python 3.11 or newer** from <https://www.python.org/downloads/>.
+   On Windows tick **"Add python.exe to PATH"** in the installer.
+2. Download the repository (GitHub: *Code → Download ZIP*) and unzip it, for example to
+   `Documents\ptconcrete`.
+3. Start the program:
+   * **Windows:** double-click `start_gui_windows.bat`.
+   * **macOS:** double-click `start_gui_mac.command` (first time: right-click → *Open*).
+   * **Linux:** run `./start_gui.sh`.
+
+   The first start creates a private Python environment in the `.venv` folder and installs
+   ptconcrete (about a minute, needs internet once). Later starts take a few seconds and work
+   offline. The browser opens automatically; keep the console window open while you work and
+   close it to stop the program.
+4. Optional desktop shortcut (Windows): right-click `start_gui_windows.bat` → *Send to* →
+   *Desktop (create shortcut)*.
+
+To update, replace the files with a newer download (keep your own `.toml` models elsewhere).
+If something goes wrong, delete the `.venv` folder and start again.
+
 ## Graphical user interface
 
 `ptconcrete gui` starts a small local server (address `http://127.0.0.1:8765`, reachable only

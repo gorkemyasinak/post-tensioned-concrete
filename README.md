@@ -17,6 +17,12 @@ Research and an open, verified calculation tool for **post-tensioned (PT) concre
 * stressing limits and stress checks for **ACI 318-19** and **EN 1992-1-1:2004**, ULS demand incl. 1.0·M2
 * a self-contained HTML report with a built-in **user manual, theory manual and verification results**
 
+**On your desktop:** install Python 3.11+ (Windows: tick "Add python.exe to PATH"), download this
+repository as ZIP, unzip, then double-click `start_gui_windows.bat` (Windows) or
+`start_gui_mac.command` (macOS). The first start installs everything into a local `.venv` folder.
+
+From a terminal:
+
 ```bash
 python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
