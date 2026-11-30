@@ -31,11 +31,14 @@ def _md_html(text: str) -> str:
 
 
 # --------------------------------------------------------------------------- elevation
-def elevation_svg(r: Results) -> str:
-    """Longitudinal section: member outline, centroid, tendon (CGS), supports, dimensions."""
+def elevation_svg(profile, props, section, fig_id: str = "elev") -> str:
+    """Longitudinal section: member outline, centroid, tendon (CGS), supports, dimensions.
+
+    Used by the report and by the GUI live preview (needs no analysis results).
+    """
     W, top, depth_px = 960, 46, 150
     left, right = 46, 46
-    L, h = r.profile.length, r.props.h
+    L, h = profile.length, props.h
     hs = (W - left - right) / L
     vs = depth_px / h
     exag = vs / hs
@@ -51,25 +54,30 @@ def elevation_svg(r: Results) -> str:
     p = [f'<svg viewBox="0 0 {W} {Ht}" class="chart-svg elev" role="img" '
          f'aria-label="Longitudinal section with tendon profile">']
     p.append(f'<rect x="{left}" y="{top}" width="{W - left - right}" height="{depth_px}" class="member"/>')
-    sec = r.model.section
+    sec = section
+    # support faces (flat-top profile)
+    for xf, lab in profile.faces:
+        X0 = float(X(xf))
+        p.append(f'<line x1="{X0:.1f}" x2="{X0:.1f}" y1="{top}" y2="{bot}" class="face"><title>{E(lab)} '
+                 f'x = {xf:.3f} m</title></line>')
     if isinstance(sec, TSection):
         yf = float(Y(h - sec.hf / 1000.0))
         p.append(f'<line x1="{left}" x2="{W - right}" y1="{yf:.1f}" y2="{yf:.1f}" class="flange"/>')
         p.append(f'<text x="{W - right - 4}" y="{yf - 4:.1f}" class="reflabel" text-anchor="end">'
                  f'flange {sec.hf:.0f} mm</text>')
-    yc = float(Y(r.props.yb))
+    yc = float(Y(props.yb))
     p.append(f'<line x1="{left}" x2="{W - right}" y1="{yc:.1f}" y2="{yc:.1f}" class="centroid"/>')
     xx = np.linspace(0, L, 900)
-    yy = r.profile.y(xx)
+    yy = profile.y(xx)
     pts = " ".join(f"{a:.1f},{b:.1f}" for a, b in zip(X(xx), Y(yy)))
     p.append(f'<polyline points="{pts}" class="tendon"/>')
     # inflection / segment joints
-    keys_x = {round(k.x, 6) for k in r.profile.key_points}
-    for seg in r.profile.segments[1:]:
+    keys_x = {round(k.x, 6) for k in profile.key_points} | {round(f[0], 6) for f in profile.faces}
+    for seg in profile.segments[1:]:
         if round(seg.x0, 6) not in keys_x:
             p.append(f'<circle cx="{float(X(seg.x0)):.1f}" cy="{float(Y(seg.y0)):.1f}" r="3.5" class="infl">'
                      f'<title>Inflection point x = {seg.x0:.2f} m, CGS = {seg.y0 * 1000:.0f} mm</title></circle>')
-    for k in r.profile.key_points:
+    for k in profile.key_points:
         cx, cy = float(X(k.x)), float(Y(k.cgs / 1000.0))
         p.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="4.5" class="key"/>')
         low = k.label.startswith("low")
@@ -79,19 +87,25 @@ def elevation_svg(r: Results) -> str:
         anchor = "start" if k.x == 0 else ("end" if abs(k.x - L) < 1e-9 else "middle")
         dx = 6 if anchor == "start" else (-6 if anchor == "end" else 0)
         p.append(f'<text x="{cx + dx:.1f}" y="{ty:.1f}" class="cgslabel" text-anchor="{anchor}">{k.cgs:.0f}</text>')
-    for i, s in enumerate(r.profile.supports):
+    for i, s in enumerate(profile.supports):
         sx = float(X(s))
-        p.append(f'<path d="M{sx:.1f},{bot} l-9,15 h18 z" class="support"/>')
+        w = profile.support_widths[i] / 1000.0
+        if w > 0:
+            xa_, xb_ = float(X(max(s - w / 2, 0.0))), float(X(min(s + w / 2, L)))
+            p.append(f'<rect x="{xa_:.1f}" y="{bot}" width="{xb_ - xa_:.1f}" height="16" class="column">'
+                     f'<title>Support S{i + 1}: width {w * 1000:.0f} mm</title></rect>')
+        else:
+            p.append(f'<path d="M{sx:.1f},{bot} l-9,15 h18 z" class="support"/>')
         p.append(f'<text x="{sx:.1f}" y="{bot + 29}" class="tick" text-anchor="middle">S{i + 1}</text>')
     yd = bot + 52
-    for a, b in zip(r.profile.supports[:-1], r.profile.supports[1:]):
+    for a, b in zip(profile.supports[:-1], profile.supports[1:]):
         xa, xb = float(X(a)), float(X(b))
         p.append(f'<line x1="{xa:.1f}" x2="{xb:.1f}" y1="{yd}" y2="{yd}" class="dim"/>')
         p.append(f'<line x1="{xa:.1f}" x2="{xa:.1f}" y1="{yd - 5}" y2="{yd + 5}" class="dim"/>')
         p.append(f'<line x1="{xb:.1f}" x2="{xb:.1f}" y1="{yd - 5}" y2="{yd + 5}" class="dim"/>')
         p.append(f'<text x="{(xa + xb) / 2:.1f}" y="{yd - 6}" class="tick" text-anchor="middle">{b - a:.2f} m</text>')
     p.append(f'<text x="{left}" y="{Ht - 8}" class="reflabel">CGS labels in mm above soffit · dash-dot line = '
-             f'centroid (y_b = {r.props.yb * 1000:.0f} mm) · depth h = {h * 1000:.0f} mm · vertical scale '
+             f'centroid (y_b = {props.yb * 1000:.0f} mm) · depth h = {h * 1000:.0f} mm · vertical scale '
              f'exaggerated x{exag:.0f}</text>')
     p.append(f'<line class="xhair" x1="0" x2="0" y1="{top}" y2="{bot}" visibility="hidden"/>')
     p.append(f'<rect class="hit" x="{left}" y="{top - 20}" width="{W - left - right}" height="{depth_px + 40}"/>')
@@ -99,14 +113,27 @@ def elevation_svg(r: Results) -> str:
     xs = np.linspace(0, L, 601)
     meta = {"x0": 0.0, "x1": L, "pl": left, "pr": W - right, "W": W, "unit": "mm", "series": [
         {"name": "CGS above soffit", "slot": 1, "x": xs.round(4).tolist(),
-         "y": (r.profile.y(xs) * 1000).round(1).tolist()},
+         "y": (profile.y(xs) * 1000).round(1).tolist()},
         {"name": "eccentricity e (+ below centroid)", "slot": 2, "x": xs.round(4).tolist(),
-         "y": ((r.props.yb - r.profile.y(xs)) * 1000).round(1).tolist()}]}
-    return (f'<figure class="chart" id="elev">' + "".join(p) + '<div class="tip" hidden></div>'
+         "y": ((props.yb - profile.y(xs)) * 1000).round(1).tolist()}]}
+    return (f'<figure class="chart" id="{fig_id}">' + "".join(p) + '<div class="tip" hidden></div>'
             f'<script type="application/json" class="chart-data">{json.dumps(meta)}</script></figure>')
 
 
 # --------------------------------------------------------------------------- helpers
+def _pt_label(r: Results, xv: float) -> str:
+    for i, s in enumerate(r.profile.supports):
+        if abs(s - xv) < 1e-9:
+            return f"S{i + 1}"
+    for xf, lab in r.profile.faces:
+        if abs(xf - xv) < 1e-9:
+            return lab
+    for k in r.profile.key_points:
+        if abs(k.x - xv) < 1e-9:
+            return k.label
+    return ""
+
+
 def _table(headers: list[str], rows: list[list], cls: str = "") -> str:
     th = "".join(f"<th>{h}</th>" for h in headers)   # headers are trusted, may contain <sub>
     tr = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>" for row in rows)
@@ -172,6 +199,8 @@ def build_report(r: Results, verification_results) -> str:
         ["Strand", f"{E(m.strand.name)} × {m.strand_count} = {m.Aps:.0f} mm², f<sub>pk</sub> = {m.strand.fpk:.0f}, "
                    f"f<sub>p0.1k</sub> = {m.strand.fp01k:.0f}, E<sub>p</sub> = {m.strand.Ep:.0f} MPa"],
         ["Stressing", f"{E(m.stressing_end)} end(s), set = {m.anchor_set:.1f} mm"],
+        ["Support widths", ", ".join(f"S{i + 1}: {w:.0f}" for i, w in enumerate(r.profile.support_widths))
+         + " mm (flat top over supports with reverse curvature)" if any(r.profile.support_widths) else "not given (high points at support centrelines)"],
         ["Friction", f"{fr.convention} convention: μ = {fr.mu}, wobble = {fr.wobble:.5f} /m "
                      f"(equivalent ACI K = {fr.equivalent_K:.5f} /m)"],
         ["Loads", f"SDL = {m.loads.superimposed_dead} {E(m.loads.load_unit)}, LL = {m.loads.live} "
@@ -191,8 +220,9 @@ def build_report(r: Results, verification_results) -> str:
     # elevation
     seg_rows = [[f"{s.x0:.2f}", f"{s.x1:.2f}", f"{s.y0 * 1000:.0f}", f"{s.curvature:.5f}",
                  f"{sl.w_up:.1f}"] for s, sl in zip(r.profile.segments, r.segment_loads)]
-    elev = (elevation_svg(r) + "<p class='cap'>Hover over the drawing to read CGS and eccentricity. "
-            "Filled dots: supports and low points; hollow dots: inflection points.</p>"
+    elev = (elevation_svg(r.profile, r.props, m.section) + "<p class='cap'>Hover over the drawing to read CGS and eccentricity. "
+            "Filled dots: supports and low points; hollow dots: inflection points; thin vertical lines: support "
+            "faces (flat-top profile over the support width).</p>"
             "<h3>Parabolic segments</h3>"
             + _table(["x start [m]", "x end [m]", "CGS at start [mm]", "y'' [1/m]", "w<sub>up</sub> [kN/m]"], seg_rows))
 
@@ -211,7 +241,7 @@ def build_report(r: Results, verification_results) -> str:
         {"name": "effective (after long-term losses)", "x": r.x, "y": r.sigma_eff, "slot": 4},
     ], "x [m]", "Tendon stress [MPa]", "MPa", hlines=lims, xmin=0, xmax=L,
         vlines=[(s, f"S{i + 1}") for i, s in enumerate(sup)])
-    pts = sorted({0.0, L, *sup, *[k.x for k in r.profile.key_points]})
+    pts = sorted({0.0, L, *sup, *[k.x for k in r.profile.key_points], *[f[0] for f in r.profile.faces]})
     frows = []
     for xv in pts:
         f = [float(np.interp(xv, r.x, a)) for a in (r.sigma_friction, r.sigma_set, r.sigma_transfer, r.sigma_eff)]
@@ -257,12 +287,12 @@ def build_report(r: Results, verification_results) -> str:
     for xv in pts:
         g = [float(np.interp(xv, r.xs, a)) for a in (r.M1_eff, r.M2_eff, r.M_sw + r.M_sdl, r.M_ll_max,
                                                     r.M_ll_min, r.Mu_max, r.Mu_min)]
-        mrows.append([f"{xv:.2f}"] + [f"{v:.1f}" for v in g])
+        mrows.append([f"{xv:.2f}", E(_pt_label(r, xv))] + [f"{v:.1f}" for v in g])
     mom = ("<h3>Prestress moments (effective)</h3>" + mpt
            + "<h3>Service moments from external loads</h3>" + mext
            + "<h3>Ultimate demand (capacity check not yet implemented)</h3>" + muls
            + "<h3>Values at key points</h3>"
-           + _table(["x [m]", "M1", "M2", "Dead", "LL max", "LL min", "Mu max", "Mu min"], mrows)
+           + _table(["x [m]", "Point", "M1", "M2", "Dead", "LL max", "LL min", "Mu max", "Mu min"], mrows)
            + "<p class='cap'>At interior supports the moment is reported as the average of the two sides "
              "unless rotational springs are used.</p>")
 
@@ -381,7 +411,8 @@ th{color:var(--ink2);font-weight:600;font-size:12px}
 .tendon{fill:none;stroke:var(--s1);stroke-width:2.6}
 .key{fill:var(--s1);stroke:var(--surf);stroke-width:2}.infl{fill:var(--surf);stroke:var(--s1);stroke-width:1.8}
 .cgslabel{fill:var(--ink);font-size:12px;font-weight:600}
-.support{fill:var(--ink2)}.dim{stroke:var(--ink2);stroke-width:1}
+.support{fill:var(--ink2)}.column{fill:var(--axis);stroke:var(--ink2);stroke-width:1}
+.face{stroke:var(--ink2);stroke-dasharray:2 3;stroke-width:1}.dim{stroke:var(--ink2);stroke-width:1}
 .tip{position:absolute;pointer-events:none;background:var(--surf);color:var(--ink);border:1px solid var(--border);
 border-radius:8px;padding:6px 9px;font-size:12px;box-shadow:0 2px 10px rgba(0,0,0,.15);white-space:nowrap;z-index:5}
 .tip .sw{display:inline-block;width:10px;height:3px;margin-right:6px;vertical-align:middle}

@@ -20,6 +20,10 @@ inflection at a fraction ``lam`` of the horizontal distance high->low, its heigh
 Setting an inflection distance to 0 replaces the reversed curve on that side
 with a single simple parabola from the support point to the low point (non-zero
 slope at the support). This is the usual choice at an exterior anchorage.
+
+Support widths (optional): with a support width w, the high point of a
+reversed-parabola side moves to the support face (w/2 from the centreline) and
+the tendon is horizontal ("flat top") across the support.
 """
 
 from __future__ import annotations
@@ -115,6 +119,8 @@ class TendonProfile:
         self.segments = segments
         self.supports = supports
         self.key_points = key_points
+        self.support_widths: list[float] = [0.0] * len(supports)   # mm
+        self.faces: list[tuple[float, str]] = []                   # (x, label) of support faces
         self.length = supports[-1]
         # angle accumulated at the START of each segment (includes kinks between segments)
         starts = []
@@ -202,13 +208,31 @@ def _right_half(xl, xe, ylow, yr, infl, L) -> list[ParabolicSegment]:
             ParabolicSegment(xi, xe, yi, 2.0 * c2 * (xi - xe), c2)]
 
 
-def build_profile(spans: list[SpanProfile]) -> TendonProfile:
-    """Build the tendon profile from the per-span CGS input (heights in mm)."""
+def build_profile(spans: list[SpanProfile], support_widths: list[float] | None = None) -> TendonProfile:
+    """Build the tendon profile from the per-span CGS input (heights in mm).
+
+    Args:
+        spans: Per-span CGS input, left to right.
+        support_widths: Optional width of every support in the span direction [mm]
+            (one value per support, len(spans) + 1). On each side of a support where the
+            adjacent span uses reverse curvature (inflection distance > 0), the high point
+            moves from the support centreline to the support FACE (half the width away) and
+            the tendon runs horizontally (flat top) across the support. Sides with a simple
+            parabola (inflection distance = 0) still start at the support centreline.
+            Inflection distances are then measured from the face.
+    """
     if not spans:
         raise ValueError("at least one span is required")
+    n = len(spans)
+    widths = [0.0] * (n + 1) if support_widths is None else [float(w) for w in support_widths]
+    if len(widths) != n + 1:
+        raise ValueError(f"support widths: {n + 1} values expected (one per support), got {len(widths)}")
+    if any(w < 0 for w in widths):
+        raise ValueError("support widths must be >= 0")
     segments: list[ParabolicSegment] = []
     supports = [0.0]
     keys: list[KeyPoint] = []
+    faces: list[tuple[float, str]] = []
     xs = 0.0
     for i, sp in enumerate(spans):
         sp.validate()
@@ -219,13 +243,31 @@ def build_profile(spans: list[SpanProfile]) -> TendonProfile:
         L = sp.length
         xe = xs + L
         xl = xs + sp.low_at * L
+        off_l = widths[i] / 2000.0 if sp.infl_left > 0 else 0.0
+        off_r = widths[i + 1] / 2000.0 if sp.infl_right > 0 else 0.0
+        xa, xb = xs + off_l, xe - off_r
+        if xa + sp.infl_left * L >= xl - 1e-9:
+            raise ValueError(f"span {i + 1}: support face + left inflection distance reaches the low point "
+                             f"(reduce the support width or infl_left, or move the low point)")
+        if xb - sp.infl_right * L <= xl + 1e-9:
+            raise ValueError(f"span {i + 1}: support face + right inflection distance reaches the low point "
+                             f"(reduce the support width or infl_right, or move the low point)")
         yl, ylow, yr = sp.cgs_left / 1000.0, sp.cgs_low / 1000.0, sp.cgs_right / 1000.0
-        segments += _left_half(xs, xl, yl, ylow, sp.infl_left, L)
-        segments += _right_half(xl, xe, ylow, yr, sp.infl_right, L)
+        if off_l > 0:
+            segments.append(ParabolicSegment(xs, xa, yl, 0.0, 0.0))
+            faces.append((xa, f"S{i + 1} face"))
+        segments += _left_half(xa, xl, yl, ylow, sp.infl_left, L)
+        segments += _right_half(xl, xb, ylow, yr, sp.infl_right, L)
+        if off_r > 0:
+            segments.append(ParabolicSegment(xb, xe, yr, 0.0, 0.0))
+            faces.append((xb, f"S{i + 2} face"))
         if i == 0:
             keys.append(KeyPoint(xs, sp.cgs_left, "S1"))
         keys.append(KeyPoint(xl, sp.cgs_low, f"low {i + 1}"))
         keys.append(KeyPoint(xe, sp.cgs_right, f"S{i + 2}"))
         supports.append(xe)
         xs = xe
-    return TendonProfile(segments, supports, keys)
+    prof = TendonProfile(segments, supports, keys)
+    prof.support_widths = widths
+    prof.faces = faces
+    return prof

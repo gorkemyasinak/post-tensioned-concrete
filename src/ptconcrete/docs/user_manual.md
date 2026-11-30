@@ -15,26 +15,49 @@ verification results.
 ## Contents
 
 1. [Quick start](#quick-start)
-2. [Workflow](#workflow)
-3. [Units and sign conventions](#units-and-sign-conventions)
-4. [Input file reference](#input-file-reference)
-5. [Describing the tendon with CGS heights](#describing-the-tendon-with-cgs-heights)
-6. [The report](#the-report)
-7. [Checks performed](#checks-performed)
-8. [Code value register](#code-value-register)
-9. [Scope, limitations and roadmap](#scope-limitations-and-roadmap)
-10. [Command-line reference](#command-line-reference)
-11. [Troubleshooting](#troubleshooting)
+2. [Graphical user interface](#graphical-user-interface)
+3. [Workflow](#workflow)
+4. [Units and sign conventions](#units-and-sign-conventions)
+5. [Input file reference](#input-file-reference)
+6. [Describing the tendon with CGS heights](#describing-the-tendon-with-cgs-heights)
+7. [The report](#the-report)
+8. [Checks performed](#checks-performed)
+9. [Code value register](#code-value-register)
+10. [Scope, limitations and roadmap](#scope-limitations-and-roadmap)
+11. [Command-line reference](#command-line-reference)
+12. [Troubleshooting](#troubleshooting)
 
 ## Quick start
 
 ```bash
 pip install -e .                       # from the repository root (Python 3.11+)
-ptconcrete run examples/flat_slab_strip_aci.toml -o slab.html
+ptconcrete gui                         # graphical user interface in the browser
+# or, from the command line:
+ptconcrete example flat_slab_strip_aci > slab.toml
+ptconcrete run slab.toml -o slab.html
 ptconcrete verify                      # run the built-in verification suite
 ```
 
 Open `slab.html` in any browser. No internet connection is needed.
+
+## Graphical user interface
+
+`ptconcrete gui` starts a small local server (address `http://127.0.0.1:8765`, reachable only
+from your own computer) and opens the browser. Everything is calculated by the same engine as
+the command line, so GUI results are covered by the same verification suite.
+
+| Area | What it does |
+|---|---|
+| **Toolbar** | *Load example*, *New* (simple template), *Open…* a `.toml` file, *Save TOML*, *Run analysis*, light/dark theme |
+| **Input panel (left)** | One group per input block. The **?** next to each field explains it. Fields that do not apply (e.g. T-section dimensions for a rectangle) are hidden |
+| **Supports table** | One row per support: CGS at the support, support width (flat-top profile) and rotational stiffness. Because the support CGS is entered once, adjacent spans can never disagree |
+| **Spans table** | Length, CGS at the low point, low-point position and inflection distances. *+ Add span* copies the last span; × removes a span |
+| **Longitudinal section** | Redrawn automatically 0.25 s after every change. Hover to read CGS and eccentricity. Geometry errors (e.g. an inflection point beyond the low point) and CGS values outside the section are shown below the drawing |
+| **Results** | Summary cards and the full report (same as `ptconcrete run`) inside the page; *Open report in new tab* and *Download report* |
+
+The last model is remembered by the browser. Use *Save TOML* to keep a model permanently; the
+file can be re-opened in the GUI or run with `ptconcrete run`. Options: `ptconcrete gui --port 9000`,
+`--no-browser`.
 
 ## Workflow
 
@@ -62,7 +85,8 @@ Open `slab.html` in any browser. No internet connection is needed.
 ## Input file reference
 
 Input files use [TOML](https://toml.io). Lines starting with `#` are comments. Two complete
-examples are in `examples/`.
+examples are bundled: list them with `ptconcrete example`, print one with
+`ptconcrete example flat_slab_strip_aci`. The GUI writes the same format (*Save TOML*).
 
 ### `[project]`
 
@@ -169,6 +193,7 @@ Self weight is always included (A × density).
 | Key | Meaning |
 |---|---|
 | `rot_stiffness` | List with one rotational stiffness per support (kN·m/rad), e.g. the stiffness of the columns above and below. 0 = pin (default); use 1e12 for a fully fixed end |
+| `width` | List with one support width in the span direction per support (mm), e.g. column or wall thickness. Activates the **flat-top profile** (see below). Default: 0 (high point at the support centreline) |
 
 ## Describing the tendon with CGS heights
 
@@ -195,6 +220,36 @@ Per span you give three heights and three positions:
   centroid and enters the span with a slope.
 * Typical slab values: CGS at interior supports = h - cover - strand radius
   (about h - 30 mm), at the low point about 30-40 mm, inflection points at 0.05-0.10 L.
+
+### Flat top over the support width
+
+Over wide supports (columns, walls, band beams) the tendon is usually kept horizontal across the
+support and starts to curve at the **support face**. Give the support widths in `[supports]`:
+
+```toml
+[supports]
+width = [400, 600, 600, 400]   # mm, one value per support (S1 ... S4)
+```
+
+```
+             support face   support face
+                  |←  width  →|
+      ╲       ____|___________|____       ╱
+       ╲    ╱     |     ●     |     ╲    ╱       ● = support centreline
+        ╲__╱      |   (flat)  |      ╲__╱
+                  ███████████████              column
+```
+
+* On each side of a support where the adjacent span uses reverse curvature (`infl_left` /
+  `infl_right` > 0) the high point moves to the face, w/2 from the centreline, and the tendon
+  is horizontal between the faces. The CGS value given for the support applies to the whole
+  flat part.
+* Inflection distances are then measured **from the face** (still as a fraction of the span L).
+* A side with a simple parabola (inflection distance = 0, e.g. an exterior anchorage) still
+  starts at the support centreline; the width is ignored on that side.
+* The flat part has no curvature: no friction loss and no equivalent load. The reverse-curvature
+  load near the support acts over a shorter length and is therefore more concentrated.
+* Moments at the support faces are listed in the *Moments* tab.
 
 Check the *Elevation & tendon* tab after every change: the drawing is to scale horizontally
 and exaggerated vertically, with CGS values at supports and low points.
@@ -276,7 +331,8 @@ clause reference is corrected if needed, and this table is updated.
 
 * One resultant tendon per member (all strands follow the same CGS profile).
 * Prismatic member, gross uncracked section, linear elastic analysis.
-* Supports are points at span ends (pins or rotational springs); no cantilevers yet.
+* Supports are points at their centrelines for the frame analysis (pins or rotational springs);
+  the support width only shapes the tendon profile. No cantilevers yet.
 * Tendon length taken as the horizontal projection (error < 0.1 % for usual drapes).
 * Stressing from both ends: envelope (maximum) of the two friction/anchor-set diagrams.
 * Elastic shortening and EC2 long-term losses use values averaged along the tendon
@@ -287,12 +343,14 @@ clause reference is corrected if needed, and this table is updated.
 
 1. Flexural strength (bonded/unbonded, with mild reinforcement) and minimum bonded reinforcement.
 2. One-way shear (V<sub>ci</sub>/V<sub>cw</sub>; EC2 6.2.2/6.2.3) and punching shear for flat plates.
-3. Cantilevers, variable sections, multiple tendons, plan (horizontal) curvature.
+3. Further profile types (harped, straight length at anchorages), cantilevers, variable
+   sections, multiple tendons, plan (horizontal) curvature.
 4. Deflection (immediate and long-term) and crack width.
 5. Verification of all code values against licensed texts; National Annex parameters
    (Turkish NA); EN 1992-1-1:2023 and ACI 318-25 modules.
 6. Cross-checks against ADAPT-Builder, RAM Concept and SAFE models (see Verification).
-7. Graphical user interface for interactive input.
+7. Option to check slab stresses and moments at support faces instead of centrelines.
+8. GUI: drag-to-edit tendon points, unit system switch, hosted version that needs no installation.
 
 ## Command-line reference
 
@@ -302,12 +360,14 @@ clause reference is corrected if needed, and this table is updated.
 | `ptconcrete verify [-v] [--markdown FILE.md]` | Run the verification suite; optionally export results |
 | `ptconcrete manual [user\|theory\|verification]` | Print a manual chapter |
 | `ptconcrete strands` | List strand presets |
+| `ptconcrete gui [--port N] [--no-browser]` | Start the graphical user interface |
+| `ptconcrete example [NAME]` | List bundled example models, or print one as TOML |
 
 Python use:
 
 ```python
 from ptconcrete import load_model, analyse
-res = analyse(load_model("examples/flat_slab_strip_aci.toml"))
+res = analyse(load_model("slab.toml"))
 print(res.precompression, res.loss_lt)
 ```
 

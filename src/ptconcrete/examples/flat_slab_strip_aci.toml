@@ -20,7 +20,7 @@ density = 25  # kN/m3
 
 [strand]
 type  = "A416-270-0.5"        # preset (see user manual) or give area/fpk/fp01k/Ep
-count = 22                    # strands in the strip
+count = 23                    # strands in the strip
 
 [stressing]
 end = "left"                  # "left", "right" or "both"
@@ -43,6 +43,12 @@ live = 3.0                    # kN/m2
 load_unit = "kN/m2"           # multiplied by the strip width
 psi2 = 0.3                    # sustained part of live load
 live_pattern = true
+
+# Column widths in the span direction (mm), one per support. Over interior columns the tendon
+# runs flat between the column faces (flat-top profile). At the exterior supports the simple
+# parabola from the anchor is kept, so the width there only affects the drawing.
+[supports]
+width = [400, 600, 600, 400]
 
 # Tendon profile by CGS (height of strand centroid above the soffit, mm)
 [[spans]]

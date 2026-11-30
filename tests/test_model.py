@@ -8,7 +8,7 @@ import pytest
 from ptconcrete import SpanProfile, analyse, build_profile, load_model
 from ptconcrete.model import model_from_dict
 
-EX = Path(__file__).resolve().parents[1] / "examples"
+EX = Path(__file__).resolve().parents[1] / "src" / "ptconcrete" / "examples"
 
 
 @pytest.mark.parametrize("name", ["flat_slab_strip_aci.toml", "two_span_beam_ec2.toml"])

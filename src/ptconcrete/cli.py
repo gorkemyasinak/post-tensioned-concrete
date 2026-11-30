@@ -4,6 +4,8 @@
     ptconcrete verify [--markdown FILE]             run the verification suite
     ptconcrete manual [user|theory|verification]    print a manual chapter
     ptconcrete strands                              list strand presets
+    ptconcrete gui [--port N] [--no-browser]        start the graphical user interface
+    ptconcrete example [NAME]                       list bundled examples / print one as TOML
 """
 
 from __future__ import annotations
@@ -69,6 +71,23 @@ def _cmd_strands(_args) -> int:
     return 0
 
 
+def _cmd_gui(args) -> int:
+    from .gui import serve
+
+    serve(args.port, not args.no_browser)
+    return 0
+
+
+def _cmd_example(args) -> int:
+    from . import examples
+
+    if not args.name:
+        print("\n".join(examples.names()))
+    else:
+        print(examples.text(args.name), end="")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="ptconcrete", description="Post-tensioned concrete design toolkit")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -85,6 +104,13 @@ def main(argv: list[str] | None = None) -> int:
     m.set_defaults(func=_cmd_manual)
     s = sub.add_parser("strands", help="list strand presets")
     s.set_defaults(func=_cmd_strands)
+    g = sub.add_parser("gui", help="start the graphical user interface in the browser")
+    g.add_argument("--port", type=int, default=8765)
+    g.add_argument("--no-browser", action="store_true", help="do not open a browser window")
+    g.set_defaults(func=_cmd_gui)
+    e = sub.add_parser("example", help="list bundled example models or print one as TOML")
+    e.add_argument("name", nargs="?")
+    e.set_defaults(func=_cmd_example)
     args = p.parse_args(argv)
     return args.func(args)
 

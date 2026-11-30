@@ -6,7 +6,9 @@ Research and an open, verified calculation tool for **post-tensioned (PT) concre
 
 `ptconcrete` is a Python package that analyses post-tensioned beams and slab strips:
 
-* tendon profile entered with **CGS heights** (support / low point / support, reversed parabolas, inflection points)
+* **graphical user interface** (`ptconcrete gui`) with live longitudinal-section preview and built-in help
+* tendon profile entered with **CGS heights** (support / low point / support, reversed parabolas, inflection points,
+  **flat top over the support width**)
 * **longitudinal section drawing** of the member and tendon
 * prestress losses: friction (EC2 and ACI conventions), anchor set, elongation, elastic shortening,
   long-term (lump sum or EC2 Eq. 5.46 with relaxation)
@@ -16,10 +18,12 @@ Research and an open, verified calculation tool for **post-tensioned (PT) concre
 * a self-contained HTML report with a built-in **user manual, theory manual and verification results**
 
 ```bash
-python -m venv .venv && . .venv/bin/activate
+python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
-ptconcrete run examples/flat_slab_strip_aci.toml -o slab.html
-ptconcrete verify            # 13 verification cases
+ptconcrete gui               # graphical user interface in the browser
+ptconcrete example flat_slab_strip_aci > slab.toml
+ptconcrete run slab.toml -o slab.html
+ptconcrete verify            # 15 verification cases
 pytest
 ```
 

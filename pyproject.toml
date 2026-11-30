@@ -20,7 +20,7 @@ ptconcrete = "ptconcrete.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-ptconcrete = ["docs/*.md"]
+ptconcrete = ["docs/*.md", "examples/*.toml", "gui/static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

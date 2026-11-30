@@ -23,6 +23,12 @@ hence aλD² = y<sub>1</sub> − y<sub>0</sub> and
 
 Each segment is stored as y = y<sub>0</sub> + s<sub>0</sub>(x − x<sub>0</sub>) + c(x − x<sub>0</sub>)², with constant curvature y'' = 2c.
 
+**Flat top over supports.** With a support width w, a reversed-parabola side starts at the
+support face x<sub>face</sub> = x<sub>support</sub> ± w/2 instead of the centreline; a straight horizontal segment
+(y'' = 0) spans between the faces. Because the tendon is horizontal at the face, the
+inflection-on-chord rule above applies unchanged with the high point at the face, and
+D = |x<sub>L</sub> − x<sub>face</sub>|. Total angular deviation of one such half: 2·atan(2|y<sub>1</sub> − y<sub>0</sub>|/D) (V14).
+
 **Cumulative angle.** The angular deviation used for friction is the sum of absolute angle
 changes, θ(x) = Σ |atan s<sub>end</sub> − atan s<sub>start</sub>| over the segments passed, plus the angle of any
 kink (slope discontinuity, e.g. where two simple parabolas meet over a support).
@@ -132,7 +138,10 @@ f = EI·κ<sub>0</sub>·[0, −1, 0, +1] and the element moment is M = EI(κ −
 
 This is mathematically equivalent to applying the equivalent loads of section 7 but avoids
 numerical differentiation of the profile and automatically includes kinks, end couples and
-the variation of P(x). Case V13 confirms the equivalence numerically (two independent routes).
+the variation of P(x). Cases V13 and V15 confirm the equivalence numerically (two independent
+routes; V15 with flat tops over the supports, showing second-order convergence of the
+difference to zero). The equivalent loads of a tendon are self-equilibrated: their vertical
+resultant is zero (V15).
 
 **Classical results reproduced:** two equal spans with a straight tendon at constant e:
 M<sub>2</sub> = 1.5Pe at the middle support (V10); two equal spans with a parabolic tendon at the centroid

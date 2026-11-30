@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>ptconcrete</title>
+<link rel="stylesheet" href="/static/app.css"/>
+</head>
+<body>
+<header class="bar">
+  <div class="brand"><b>ptconcrete</b> <span id="ver" class="muted"></span>
+    <span class="muted sub">post-tensioned concrete design</span></div>
+  <div class="actions">
+    <select id="example" aria-label="Load an example model"><option value="">Load example…</option></select>
+    <button id="btn-new" type="button" title="Start a new model from a simple template">New</button>
+    <label class="btn" title="Open a .toml model file">Open…<input type="file" id="file" accept=".toml,text/plain" hidden/></label>
+    <button id="btn-save" type="button" title="Download the current model as a .toml file">Save TOML</button>
+    <button id="btn-run" type="button" class="primary" title="Run the full analysis and show the report">Run analysis</button>
+    <button id="btn-theme" type="button" class="icon" aria-label="Toggle light/dark theme" title="Light / dark">◐</button>
+  </div>
+</header>
+<nav class="helpbar">Help:
+  <a href="/docs/user" target="_blank" rel="noopener">User manual</a> ·
+  <a href="/docs/theory" target="_blank" rel="noopener">Theory</a> ·
+  <a href="/docs/verification" target="_blank" rel="noopener">Verification</a>
+  <span class="muted">· Hover over <span class="q">?</span> next to any field for an explanation.</span>
+</nav>
+<div class="layout">
+  <aside id="inputs" aria-label="Model input"></aside>
+  <main>
+    <section class="panel">
+      <div class="panel-head"><h2>Longitudinal section</h2><span class="muted">live preview of the tendon profile</span></div>
+      <div id="preview" class="preview"></div>
+      <div id="pinfo" class="muted small"></div>
+      <div id="msg" class="msg" hidden></div>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>Results</h2>
+        <div class="resbtns">
+          <button id="btn-open" type="button" disabled>Open report in new tab</button>
+          <button id="btn-dl" type="button" disabled>Download report</button>
+        </div></div>
+      <div id="summary" class="muted">Press <b>Run analysis</b> to compute losses, moments, stresses and checks.</div>
+      <iframe id="report" title="Analysis report" hidden></iframe>
+    </section>
+  </main>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

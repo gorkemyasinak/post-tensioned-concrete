@@ -53,6 +53,7 @@ class Model:
     long_term: LongTerm = field(default_factory=LongTerm)
     loads: Loads = field(default_factory=Loads)
     rot_springs: list[float] | None = None
+    support_widths: list[float] | None = None   # mm, one per support (flat-top profile)
     elements_per_span: int = 120
 
     @property
@@ -114,6 +115,9 @@ def model_from_dict(d: dict) -> Model:
     springs = sup.get("rot_stiffness")
     if springs is not None and len(springs) != len(spans) + 1:
         raise ValueError("supports.rot_stiffness needs one value per support (spans + 1)")
+    widths = sup.get("width")
+    if widths is not None and len(widths) != len(spans) + 1:
+        raise ValueError("supports.width needs one value per support (spans + 1)")
     return Model(title=proj.get("title", "Untitled"), code=code,
                  member=proj.get("member", "two-way slab"), section=_section(d["section"]),
                  concrete=concrete, strand=strand, strand_count=int(d["strand"]["count"]),
@@ -121,6 +125,7 @@ def model_from_dict(d: dict) -> Model:
                  anchor_set=float(st.get("anchor_set", 6.0)),
                  stressing_groups=int(st.get("groups", 1)), friction=friction, spans=spans,
                  long_term=lt, loads=loads, rot_springs=springs,
+                 support_widths=[float(w) for w in widths] if widths is not None else None,
                  elements_per_span=int(proj.get("elements_per_span", 120)))
 
 

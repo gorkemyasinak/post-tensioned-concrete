@@ -235,39 +235,49 @@ def v12_anchor_set_closed_form() -> CaseResult:
          Comparison("Short tendon detected (1 = yes)", 1.0, 1.0 if rs.short_tendon else 0.0, "-", 0.0)])
 
 
-def v13_equivalent_load_cross_check() -> CaseResult:
-    """Imposed-curvature method vs. explicit equivalent loads (two independent routes)."""
-    sec = TSection(2400, 200, 500, 900).props()
-    prof = build_profile([SpanProfile(18.0, 450, 120, 780, 0.42, 0.0, 0.10),
-                          SpanProfile(18.0, 780, 120, 450, 0.58, 0.10, 0.0)])
-    x = np.linspace(0, 36, 2 * 720 + 1)
+def _two_routes(spans, widths, sec, P, n_per_span=720):
+    """Total PT moment by imposed curvature (route A) and by explicit equivalent loads (route B)."""
+    prof = build_profile(spans, widths)
+    L = prof.length
+    x = np.linspace(0, L, len(spans) * n_per_span + 1)
+    for s_ in prof.supports:                      # make sure supports are nodes
+        assert np.min(np.abs(x - s_)) < 1e-9
     EI = 35000e3 * sec.I
-    P = 2000.0
     beam = ContinuousBeam(x, prof.supports, EI)
     xm = 0.5 * (x[1:] + x[:-1])
-    e_m = sec.yb - prof.y(xm)
-    r1 = beam.solve(kappa0=-P * e_m / EI)
-    M_curv = r1.M - P * np.interp(r1.x, x, sec.yb - prof.y(x))      # M1 + M2
-    # explicit equivalent loads
-    curv = np.empty(len(xm))
+    r1 = beam.solve(kappa0=-P * (sec.yb - prof.y(xm)) / EI)
+    M_a = r1.M - P * np.interp(r1.x, x, sec.yb - prof.y(x))
+    # element-average curvature: exact overlap of every parabolic segment with every element
+    curv = np.zeros(len(xm))
+    le = np.diff(x)
     for seg in prof.segments:
-        m = (xm >= seg.x0) & (xm <= seg.x1)
-        curv[m] = seg.curvature
-    q = -P * curv                                                       # down-positive
+        overlap = np.clip(np.minimum(x[1:], seg.x1) - np.maximum(x[:-1], seg.x0), 0.0, None)
+        curv += seg.curvature * overlap / le
     nodal = np.zeros(2 * len(x))
-    s0, sL = float(prof.slope(0.0)[0]), float(prof.slope(36.0)[0])
-    e0, eL = float(sec.yb - prof.y(0.0)[0]), float(sec.yb - prof.y(36.0)[0])
-    nodal[0] += P * s0                    # vertical anchor force, left
-    nodal[1] += P * e0                    # anchor couple, left (ccw +)
-    nodal[-2] += -P * sL                  # vertical anchor force, right
-    nodal[-1] += -P * eL                  # anchor couple, right
+    s0, sL = float(prof.slope(0.0)[0]), float(prof.slope(L)[0])
+    e0, eL = float(sec.yb - prof.y(0.0)[0]), float(sec.yb - prof.y(L)[0])
+    nodal[0] += P * s0
+    nodal[1] += P * e0
+    nodal[-2] += -P * sL
+    nodal[-1] += -P * eL
     for xk, ds in prof.kinks():
         k = int(np.argmin(np.abs(x - xk)))
         nodal[2 * k] += P * ds
-    r2 = beam.solve(q=q, nodal=nodal)
-    i_sup = int(np.argmin(np.abs(r1.x - 18.0)))
-    i_low = int(np.argmin(np.abs(r1.x - 0.42 * 18.0)))
-    scale = float(np.max(np.abs(M_curv)))
+    r2 = beam.solve(q=-P * curv, nodal=nodal)
+    # vertical equilibrium of the tendon's equivalent loads (exact, per segment)
+    total_v = (sum(P * seg.curvature * (seg.x1 - seg.x0) for seg in prof.segments)
+               + P * s0 - P * sL + sum(P * ds for _, ds in prof.kinks()))
+    return prof, r1.x, M_a, r2.M, total_v
+
+
+def v13_equivalent_load_cross_check() -> CaseResult:
+    """Imposed-curvature method vs. explicit equivalent loads (two independent routes)."""
+    sec = TSection(2400, 200, 500, 900).props()
+    spans = [SpanProfile(18.0, 450, 120, 780, 0.42, 0.0, 0.10), SpanProfile(18.0, 780, 120, 450, 0.58, 0.10, 0.0)]
+    _, xs, M_a, M_b, _ = _two_routes(spans, None, sec, 2000.0)
+    i_sup = int(np.argmin(np.abs(xs - 18.0)))
+    i_low = int(np.argmin(np.abs(xs - 0.42 * 18.0)))
+    scale = float(np.max(np.abs(M_a)))
     return CaseResult(
         "V13", "Secondary moments: imposed curvature vs. explicit equivalent loads", "Prestress actions",
         "Internal consistency (two independent formulations)", "internal consistency",
@@ -275,19 +285,72 @@ def v13_equivalent_load_cross_check() -> CaseResult:
         "above the soffit, P = 2000 kN constant. Route A: imposed curvature P e / EI (used by the "
         "program). Route B: tendon replaced by its equivalent loads (segment UDLs P y'', anchor "
         "vertical forces and couples, kink forces) applied as external loads.",
-        [Comparison("Total PT moment at interior support, route B vs A", float(M_curv[i_sup]),
-                    float(r2.M[i_sup]), "kN*m", 0.005 * scale),
-         Comparison("Total PT moment at low point of span 1, route B vs A", float(M_curv[i_low]),
-                    float(r2.M[i_low]), "kN*m", 0.005 * scale),
-         Comparison("Max |difference| over the member", 0.0, float(np.max(np.abs(r2.M - M_curv))),
+        [Comparison("Total PT moment at interior support, route B vs A", float(M_a[i_sup]),
+                    float(M_b[i_sup]), "kN*m", 0.005 * scale),
+         Comparison("Total PT moment at low point of span 1, route B vs A", float(M_a[i_low]),
+                    float(M_b[i_low]), "kN*m", 0.005 * scale),
+         Comparison("Max |difference| over the member", 0.0, float(np.max(np.abs(M_b - M_a))),
                     "kN*m", 0.005 * scale)],
-        "Tolerance: 0.5 % of the peak moment (route B smears segment loads over elements).")
+        "Route B averages each segment load exactly over the elements it overlaps. The difference "
+        "converges to zero with mesh refinement (second order); tolerance 0.5 % of the peak moment.")
+
+
+def v14_flat_top_geometry() -> CaseResult:
+    """Flat-top profile over the support width: closed-form geometry."""
+    w, L, yh, yl = 600.0, 10.0, 0.400, 0.100
+    prof = build_profile([SpanProfile(L, 400, 100, 400, 0.5, 0.1, 0.1)], [w, w])
+    a = w / 2000.0                       # face offset 0.3 m
+    D = 0.5 * L - a                      # face to low point 4.7 m
+    lam = 0.1 * L / D
+    yi = yh + lam * (yl - yh)
+    s_i = 2.0 * (yl - yh) / D            # slope at the inflection point
+    theta = 4.0 * math.atan(abs(s_i))    # two halves, each: 0 -> s_i -> 0
+    return CaseResult(
+        "V14", "Flat-top profile over the support width: geometry", "Tendon geometry",
+        "Closed form (reversed parabolas between support face and low point)", "closed-form",
+        "Single 10 m span, support widths 600 mm, CGS 400 mm at supports and 100 mm at midspan, "
+        "inflection points 0.1 L from the faces. High point at the face (x = 0.30 m), horizontal over "
+        "the support; inflection height on the chord between face and low point.",
+        [Comparison("CGS on the flat part (x = 0.15 m)", 400.0, float(prof.y(0.15)[0] * 1000), "mm", 1e-9),
+         Comparison("Slope at the support face", 0.0, float(prof.slope(a)[0]), "-", 1e-12),
+         Comparison("CGS at the inflection point (x = 1.30 m)", yi * 1000, float(prof.y(a + 0.1 * L)[0] * 1000),
+                    "mm", 1e-9),
+         Comparison("Slope at the inflection point", s_i, float(prof.slope(a + 0.1 * L)[0]), "-", 1e-12),
+         Comparison("Total angular deviation", theta, prof.total_angle, "rad", 1e-12),
+         Comparison("Number of support faces created", 2.0, float(len(prof.faces)), "-", 0.0)],
+        "The flat part has zero curvature, so it adds no friction and no equivalent load.")
+
+
+def v15_flat_top_equilibrium() -> CaseResult:
+    """Flat-top profile: equilibrium of equivalent loads and the two moment routes agree."""
+    sec = RectangularSection(8000, 250).props()
+    spans = [SpanProfile(8.0, 125, 35, 215, 0.45, 0.0, 0.10), SpanProfile(9.0, 215, 35, 215, 0.5, 0.10, 0.10),
+             SpanProfile(8.0, 215, 35, 125, 0.55, 0.10, 0.0)]
+    prof, xs, M_a, M_b, total_v = _two_routes(spans, [400, 600, 600, 400], sec, 2600.0, n_per_span=600)
+    scale = float(np.max(np.abs(M_a)))
+    i_face = int(np.argmin(np.abs(xs - prof.faces[0][0])))
+    return CaseResult(
+        "V15", "Flat-top profile: equilibrium and moment cross-check", "Prestress actions",
+        "Equilibrium (closed form) and internal consistency", "internal consistency",
+        "Three-span slab strip 8 + 9 + 8 m, h = 250 mm, support widths 400/600/600/400 mm, P = 2600 kN. "
+        "(1) The tendon is self-equilibrated: the vertical equivalent loads (segment UDLs, anchor "
+        "components, kinks) must sum to zero. (2) Imposed-curvature and equivalent-load routes must "
+        "give the same total prestress moment, including at the support faces.",
+        [Comparison("Sum of vertical equivalent forces", 0.0, float(total_v), "kN", 1e-6),
+         Comparison("Total PT moment at first support face, route B vs A", float(M_a[i_face]),
+                    float(M_b[i_face]), "kN*m", 0.005 * scale),
+         Comparison("Max |difference| over the member", 0.0, float(np.max(np.abs(M_b - M_a))), "kN*m",
+                    0.005 * scale)],
+        "Mesh-convergence study of the max difference (elements per span: max |B - A|): 150: 0.092, "
+        "300: 0.021, 600: 0.0057, 1200: 0.0013 kN*m (peak moment 269 kN*m) - second-order convergence "
+        "to zero. Tolerance 0.5 % of the peak moment, as in V13.")
 
 
 CASES = [v01_ec2_friction_anchor_set, v02_aci_friction_anchor_set_us, v03_elongation,
          v04_wobble_convention, v05_aci_fps_unbonded, v06_ec2_relaxation, v07_sequential_factor,
          v08_stressing_limits, v09_simple_span_balancing, v10_two_span_straight,
-         v11_two_span_parabolic, v12_anchor_set_closed_form, v13_equivalent_load_cross_check]
+         v11_two_span_parabolic, v12_anchor_set_closed_form, v13_equivalent_load_cross_check,
+         v14_flat_top_geometry, v15_flat_top_equilibrium]
 
 PLANNED = [
     PlannedCase("P01", "CSI SAFE PT-SL-001 one-way PT slab (ACI 318 and EC2 editions)",

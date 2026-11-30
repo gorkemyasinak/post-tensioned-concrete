@@ -104,7 +104,7 @@ def _interp_stations(xs: np.ndarray, x: np.ndarray, v: np.ndarray) -> np.ndarray
 def analyse(model: Model) -> Results:
     code = get_code(model.code)
     notes: list[str] = []
-    profile = build_profile(model.spans)
+    profile = build_profile(model.spans, model.support_widths)
     props = model.section.props()
     x = _nodes(model, profile.supports)
     L = profile.length
@@ -271,7 +271,8 @@ def analyse(model: Model) -> Results:
         xl = a + model.spans[j].low_at * (b - a)
         central = [sl for sl in seg_loads if abs(sl.x1 - xl) < 1e-9 or abs(sl.x0 - xl) < 1e-9]
         w_bal = sum(sl.w_up * (sl.x1 - sl.x0) for sl in central) / sum(sl.x1 - sl.x0 for sl in central)
-        reverse = [sl.w_up for sl in seg_loads if sl.x0 >= a - 1e-9 and sl.x1 <= b + 1e-9 and sl not in central]
+        reverse = [sl.w_up for sl in seg_loads if sl.x0 >= a - 1e-9 and sl.x1 <= b + 1e-9
+                   and sl not in central and abs(sl.w_up) > 1e-9]
         span_balance.append({"span": j + 1, "w_bal": w_bal, "w_reverse": reverse, "sw": sw, "sdl": q_sdl,
                              "pct_sw": 100.0 * w_bal / sw,
                              "pct_dead": 100.0 * w_bal / (sw + q_sdl) if sw + q_sdl else float("nan")})
