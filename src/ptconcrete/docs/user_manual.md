@@ -45,9 +45,9 @@ Open `slab.html` in any browser. No internet connection is needed.
 A stand-alone program that needs **no Python installation**. It opens the same interface as
 `ptconcrete gui` in its own window and runs the same calculation engine.
 
-1. Download `ptconcrete-Windows` (or `ptconcrete-macOS`) from the latest successful run of the
-   *test-and-build-desktop* workflow on GitHub (*Actions* tab → run → *Artifacts*), or from a
-   release, and unzip it.
+1. Download `ptconcrete-windows.zip` (or `ptconcrete-macos.zip`) from the *Releases* page of the
+   GitHub repository and unzip it. (Development builds are also available for 90 days under
+   *Actions* → *test-and-build-desktop* → run → *Artifacts*.)
 2. **Windows:** open the `ptconcrete` folder and double-click `ptconcrete.exe`
    (tip: right-click → *Send to* → *Desktop (create shortcut)*).
    **macOS:** double-click `ptconcrete.app` (first time: right-click → *Open*).

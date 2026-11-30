@@ -1,5 +1,8 @@
 name: test-and-build-desktop
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main, "claude/**"]
@@ -21,6 +24,8 @@ jobs:
 
   desktop:
     needs: test
+    permissions:
+      contents: write   # needed to attach the zip files to a release (tags only)
     strategy:
       fail-fast: false
       matrix:
@@ -43,3 +48,4 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/ptconcrete-*.zip
+          body_path: CHANGELOG.md
