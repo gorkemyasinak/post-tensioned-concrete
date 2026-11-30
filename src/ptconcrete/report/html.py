@@ -1,0 +1,429 @@
+"""Self-contained HTML report: results, charts, user manual, theory and verification.
+
+The file has no external dependencies (works offline, can be e-mailed or archived).
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import html
+import json
+from importlib import resources
+
+import markdown as _md
+import numpy as np
+
+from .. import __version__
+from ..analysis.run import Results
+from ..section import TSection
+from ..verification import PLANNED, to_markdown
+from .svg import fmt, line_chart, step_segments
+
+E = html.escape
+
+
+def _doc(name: str) -> str:
+    return resources.files("ptconcrete").joinpath("docs", name).read_text(encoding="utf-8")
+
+
+def _md_html(text: str) -> str:
+    return _md.markdown(text, extensions=["tables", "fenced_code", "toc", "sane_lists"])
+
+
+# --------------------------------------------------------------------------- elevation
+def elevation_svg(r: Results) -> str:
+    """Longitudinal section: member outline, centroid, tendon (CGS), supports, dimensions."""
+    W, top, depth_px = 960, 46, 150
+    left, right = 46, 46
+    L, h = r.profile.length, r.props.h
+    hs = (W - left - right) / L
+    vs = depth_px / h
+    exag = vs / hs
+
+    def X(x):
+        return left + np.asarray(x) * hs
+
+    def Y(height_m):
+        return top + (h - np.asarray(height_m)) * vs
+
+    bot = top + depth_px
+    Ht = bot + 92
+    p = [f'<svg viewBox="0 0 {W} {Ht}" class="chart-svg elev" role="img" '
+         f'aria-label="Longitudinal section with tendon profile">']
+    p.append(f'<rect x="{left}" y="{top}" width="{W - left - right}" height="{depth_px}" class="member"/>')
+    sec = r.model.section
+    if isinstance(sec, TSection):
+        yf = float(Y(h - sec.hf / 1000.0))
+        p.append(f'<line x1="{left}" x2="{W - right}" y1="{yf:.1f}" y2="{yf:.1f}" class="flange"/>')
+        p.append(f'<text x="{W - right - 4}" y="{yf - 4:.1f}" class="reflabel" text-anchor="end">'
+                 f'flange {sec.hf:.0f} mm</text>')
+    yc = float(Y(r.props.yb))
+    p.append(f'<line x1="{left}" x2="{W - right}" y1="{yc:.1f}" y2="{yc:.1f}" class="centroid"/>')
+    xx = np.linspace(0, L, 900)
+    yy = r.profile.y(xx)
+    pts = " ".join(f"{a:.1f},{b:.1f}" for a, b in zip(X(xx), Y(yy)))
+    p.append(f'<polyline points="{pts}" class="tendon"/>')
+    # inflection / segment joints
+    keys_x = {round(k.x, 6) for k in r.profile.key_points}
+    for seg in r.profile.segments[1:]:
+        if round(seg.x0, 6) not in keys_x:
+            p.append(f'<circle cx="{float(X(seg.x0)):.1f}" cy="{float(Y(seg.y0)):.1f}" r="3.5" class="infl">'
+                     f'<title>Inflection point x = {seg.x0:.2f} m, CGS = {seg.y0 * 1000:.0f} mm</title></circle>')
+    for k in r.profile.key_points:
+        cx, cy = float(X(k.x)), float(Y(k.cgs / 1000.0))
+        p.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="4.5" class="key"/>')
+        low = k.label.startswith("low")
+        ty = cy + 17 if low else cy - 9
+        if ty < top + 10 and not low:
+            ty = top - 6
+        anchor = "start" if k.x == 0 else ("end" if abs(k.x - L) < 1e-9 else "middle")
+        dx = 6 if anchor == "start" else (-6 if anchor == "end" else 0)
+        p.append(f'<text x="{cx + dx:.1f}" y="{ty:.1f}" class="cgslabel" text-anchor="{anchor}">{k.cgs:.0f}</text>')
+    for i, s in enumerate(r.profile.supports):
+        sx = float(X(s))
+        p.append(f'<path d="M{sx:.1f},{bot} l-9,15 h18 z" class="support"/>')
+        p.append(f'<text x="{sx:.1f}" y="{bot + 29}" class="tick" text-anchor="middle">S{i + 1}</text>')
+    yd = bot + 52
+    for a, b in zip(r.profile.supports[:-1], r.profile.supports[1:]):
+        xa, xb = float(X(a)), float(X(b))
+        p.append(f'<line x1="{xa:.1f}" x2="{xb:.1f}" y1="{yd}" y2="{yd}" class="dim"/>')
+        p.append(f'<line x1="{xa:.1f}" x2="{xa:.1f}" y1="{yd - 5}" y2="{yd + 5}" class="dim"/>')
+        p.append(f'<line x1="{xb:.1f}" x2="{xb:.1f}" y1="{yd - 5}" y2="{yd + 5}" class="dim"/>')
+        p.append(f'<text x="{(xa + xb) / 2:.1f}" y="{yd - 6}" class="tick" text-anchor="middle">{b - a:.2f} m</text>')
+    p.append(f'<text x="{left}" y="{Ht - 8}" class="reflabel">CGS labels in mm above soffit · dash-dot line = '
+             f'centroid (y_b = {r.props.yb * 1000:.0f} mm) · depth h = {h * 1000:.0f} mm · vertical scale '
+             f'exaggerated x{exag:.0f}</text>')
+    p.append(f'<line class="xhair" x1="0" x2="0" y1="{top}" y2="{bot}" visibility="hidden"/>')
+    p.append(f'<rect class="hit" x="{left}" y="{top - 20}" width="{W - left - right}" height="{depth_px + 40}"/>')
+    p.append("</svg>")
+    xs = np.linspace(0, L, 601)
+    meta = {"x0": 0.0, "x1": L, "pl": left, "pr": W - right, "W": W, "unit": "mm", "series": [
+        {"name": "CGS above soffit", "slot": 1, "x": xs.round(4).tolist(),
+         "y": (r.profile.y(xs) * 1000).round(1).tolist()},
+        {"name": "eccentricity e (+ below centroid)", "slot": 2, "x": xs.round(4).tolist(),
+         "y": ((r.props.yb - r.profile.y(xs)) * 1000).round(1).tolist()}]}
+    return (f'<figure class="chart" id="elev">' + "".join(p) + '<div class="tip" hidden></div>'
+            f'<script type="application/json" class="chart-data">{json.dumps(meta)}</script></figure>')
+
+
+# --------------------------------------------------------------------------- helpers
+def _table(headers: list[str], rows: list[list], cls: str = "") -> str:
+    th = "".join(f"<th>{h}</th>" for h in headers)   # headers are trusted, may contain <sub>
+    tr = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>" for row in rows)
+    return f'<div class="tablewrap"><table class="{cls}"><thead><tr>{th}</tr></thead><tbody>{tr}</tbody></table></div>'
+
+
+def _badge(ok: bool) -> str:
+    return ('<span class="badge good">&#10003; PASS</span>' if ok
+            else '<span class="badge crit">&#10005; FAIL</span>')
+
+
+def _status_badge(status: str) -> str:
+    if status == "warn":
+        return '<span class="badge warn">&#9888; ADVISORY</span>'
+    return _badge(status == "pass")
+
+
+UNVERIFIED = ('<span class="badge warn" title="Code value not yet checked against the licensed code '
+              'text - see User manual, Code value register">&#9888; unverified</span>')
+
+
+def _card(label: str, value: str, sub: str = "") -> str:
+    return f'<div class="card"><div class="cl">{E(label)}</div><div class="cv">{value}</div><div class="cs">{sub}</div></div>'
+
+
+# --------------------------------------------------------------------------- page
+def build_report(r: Results, verification_results) -> str:
+    m = r.model
+    L = r.profile.length
+    sup = r.profile.supports
+    n_fail = sum(c.status == "fail" for c in r.checks)
+    n_warn = sum(c.status == "warn" for c in r.checks)
+
+    # summary
+    cards = [
+        _card("Effective precompression P/A", f"{r.precompression:.2f} MPa", "average along the member"),
+        _card("Jacking stress", f"{m.sigma_jack:.0f} MPa", f"{m.sigma_jack / m.strand.fpk:.2f} f<sub>pk</sub>"),
+        _card("Anchor set", " / ".join(f'{a["L_set"]:.1f} m' for a in r.anchor_info),
+              "influence length L<sub>set</sub>" + (" (short tendon!)" if any(a["short"] for a in r.anchor_info) else "")),
+        _card("Elongation", " / ".join(f"{v:.0f} mm" for v in r.elongation_mm.values()),
+              ", ".join(f"{k} end" for k in r.elongation_mm)),
+        _card("Elastic shortening", f"{r.loss_es:.1f} MPa", f"{m.stressing_groups} stressing group(s)"),
+        _card("Long-term loss", f"{r.loss_lt:.0f} MPa", m.long_term.method),
+        _card("Checks", f"{len(r.checks) - n_fail - n_warn} / {len(r.checks)} pass",
+              "see Checks tab" + (f" · <b>{n_fail} failing</b>" if n_fail else "")
+              + (f" · {n_warn} advisory" if n_warn else "")),
+    ]
+    span_rows = [[i + 1, f"{s.length:.2f}", f"{s.cgs_left:.0f}", f"{s.cgs_low:.0f}", f"{s.cgs_right:.0f}",
+                  f"{s.low_at:.2f}", f"{s.infl_left:.2f}", f"{s.infl_right:.2f}"] for i, s in enumerate(m.spans)]
+    bal_rows = [[b["span"], f'{b["w_bal"]:.1f}', f'{b["sw"]:.1f}', f'{b["sw"] + b["sdl"]:.1f}',
+                 f'{b["pct_sw"]:.0f} %', f'{b["pct_dead"]:.0f} %',
+                 ", ".join(f"{v:.0f}" for v in b["w_reverse"]) or "-"] for b in r.span_balance]
+    sec = m.section
+    sec_txt = (f"Rectangle b = {sec.b:.0f} mm, h = {sec.h:.0f} mm" if not isinstance(sec, TSection) else
+               f"T-section b<sub>f</sub> = {sec.bf:.0f}, h<sub>f</sub> = {sec.hf:.0f}, b<sub>w</sub> = {sec.bw:.0f}, h = {sec.h:.0f} mm")
+    fr = m.friction
+    input_rows = [
+        ["Design code", E(m.code)], ["Member type", E(m.member)], ["Section", sec_txt],
+        ["A, I, y<sub>b</sub>", f"{r.props.A:.4f} m², {r.props.I:.5f} m⁴, {r.props.yb * 1000:.0f} mm"],
+        ["Concrete", f"f<sub>c</sub> = {m.concrete.fc:.0f} MPa, f<sub>ci</sub> = {m.concrete.fci:.0f} MPa, "
+                     f"E<sub>c</sub> = {m.concrete.modulus(m.code):.0f} MPa, E<sub>ci</sub> = "
+                     f"{m.concrete.modulus(m.code, True):.0f} MPa"],
+        ["Strand", f"{E(m.strand.name)} × {m.strand_count} = {m.Aps:.0f} mm², f<sub>pk</sub> = {m.strand.fpk:.0f}, "
+                   f"f<sub>p0.1k</sub> = {m.strand.fp01k:.0f}, E<sub>p</sub> = {m.strand.Ep:.0f} MPa"],
+        ["Stressing", f"{E(m.stressing_end)} end(s), set = {m.anchor_set:.1f} mm"],
+        ["Friction", f"{fr.convention} convention: μ = {fr.mu}, wobble = {fr.wobble:.5f} /m "
+                     f"(equivalent ACI K = {fr.equivalent_K:.5f} /m)"],
+        ["Loads", f"SDL = {m.loads.superimposed_dead} {E(m.loads.load_unit)}, LL = {m.loads.live} "
+                  f"{E(m.loads.load_unit)}, ψ<sub>2</sub> = {m.loads.psi2}, pattern = {m.loads.live_pattern}"],
+    ]
+    notes = "".join(f"<li>{E(n)}</li>" for n in r.notes)
+    summary = (f'<div class="cards">{"".join(cards)}</div>'
+               f'<h3>Input</h3>{_table(["Item", "Value"], input_rows)}'
+               f'<h3>Tendon profile input (CGS above soffit)</h3>'
+               + _table(["Span", "L [m]", "CGS left [mm]", "CGS low [mm]", "CGS right [mm]", "low at [L]",
+                         "infl. left [L]", "infl. right [L]"], span_rows)
+               + '<h3>Load balancing (effective prestress)</h3>'
+               + _table(["Span", "w<sub>bal</sub> up [kN/m]", "self weight [kN/m]", "SW + SDL [kN/m]",
+                         "% of SW", "% of SW+SDL", "reverse-curvature loads [kN/m]"], bal_rows)
+               + (f"<h3>Notes</h3><ul>{notes}</ul>" if notes else ""))
+
+    # elevation
+    seg_rows = [[f"{s.x0:.2f}", f"{s.x1:.2f}", f"{s.y0 * 1000:.0f}", f"{s.curvature:.5f}",
+                 f"{sl.w_up:.1f}"] for s, sl in zip(r.profile.segments, r.segment_loads)]
+    elev = (elevation_svg(r) + "<p class='cap'>Hover over the drawing to read CGS and eccentricity. "
+            "Filled dots: supports and low points; hollow dots: inflection points.</p>"
+            "<h3>Parabolic segments</h3>"
+            + _table(["x start [m]", "x end [m]", "CGS at start [mm]", "y'' [1/m]", "w<sub>up</sub> [kN/m]"], seg_rows))
+
+    # tendon force
+    short = {"jacking": "jacking limit", "anchorage_after_transfer": "anchor limit",
+             "after_transfer_max": "σpm0 limit"}
+    lims = []
+    for key, val in r.limits.items():
+        if key.startswith("tendon:"):
+            k = key.split(":")[1]
+            lims.append((val.value, f"{short.get(k, k)} {val.value:.0f}"))
+    force_chart = line_chart("c-force", [
+        {"name": "after friction (jacking)", "x": r.x, "y": r.sigma_friction, "slot": 1, "dash": True},
+        {"name": "after anchor set", "x": r.x, "y": r.sigma_set, "slot": 2},
+        {"name": "at transfer (after elastic shortening)", "x": r.x, "y": r.sigma_transfer, "slot": 3},
+        {"name": "effective (after long-term losses)", "x": r.x, "y": r.sigma_eff, "slot": 4},
+    ], "x [m]", "Tendon stress [MPa]", "MPa", hlines=lims, xmin=0, xmax=L,
+        vlines=[(s, f"S{i + 1}") for i, s in enumerate(sup)])
+    pts = sorted({0.0, L, *sup, *[k.x for k in r.profile.key_points]})
+    frows = []
+    for xv in pts:
+        f = [float(np.interp(xv, r.x, a)) for a in (r.sigma_friction, r.sigma_set, r.sigma_transfer, r.sigma_eff)]
+        frows.append([f"{xv:.2f}"] + [f"{v:.0f}" for v in f] + [f"{f[3] * m.Aps / 1000:.0f}"])
+    anc_rows = [[a["end"], f'{a["L_set"]:.2f}', f'{a["loss"]:.1f}', f'{a["sigma_anchor"]:.0f}',
+                 f'{a["sigma_at_Lset"]:.0f}', "yes" if a["short"] else "no"] for a in r.anchor_info]
+    force = (force_chart + "<h3>Anchor set</h3>"
+             + _table(["End", "L<sub>set</sub> [m]", "Loss at anchor [MPa]", "σ at anchor [MPa]",
+                       "σ at L<sub>set</sub> (peak) [MPa]", "Short tendon"], anc_rows)
+             + "<h3>Stress at key points</h3>"
+             + _table(["x [m]", "friction", "after set", "transfer", "effective", "P<sub>eff</sub> [kN]"], frows))
+
+    # equivalent loads
+    sx, sy = step_segments([(sl.x0, sl.x1, sl.w_up) for sl in r.segment_loads])
+    sw = r.span_balance[0]["sw"]
+    sdl = r.span_balance[0]["sdl"]
+    eq_chart = line_chart("c-eq", [{"name": "equivalent load w_up (effective)", "x": sx, "y": sy, "slot": 1}],
+                          "x [m]", "Upward load [kN/m]", "kN/m",
+                          hlines=[(sw, f"self weight {sw:.1f}"), (sw + sdl, f"SW + SDL {sw + sdl:.1f}")],
+                          xmin=0, xmax=L, vlines=[(s, f"S{i + 1}") for i, s in enumerate(sup)])
+    pl_rows = [[f"{xv:.2f}", f"{F:.1f}", E(lab)] for xv, F, lab in r.point_loads]
+    eq = (eq_chart + "<p class='cap'>Positive = upward on the concrete. Downward spikes near interior supports are the "
+          "reverse-curvature loads; they are carried directly into the supports.</p>"
+          "<h3>Concentrated tendon forces (vertical, upward +)</h3>" + _table(["x [m]", "F [kN]", "Type"], pl_rows))
+
+    # moments
+    vl = [(s, f"S{i + 1}") for i, s in enumerate(sup)]
+    mpt = line_chart("c-mpt", [
+        {"name": "primary M1 = -P·e", "x": r.xs, "y": r.M1_eff, "slot": 1, "dash": True},
+        {"name": "secondary M2", "x": r.xs, "y": r.M2_eff, "slot": 2},
+        {"name": "total prestress M1 + M2", "x": r.xs, "y": r.M1_eff + r.M2_eff, "slot": 3},
+    ], "x [m]", "Moment [kN·m], sagging +", "kN·m", xmin=0, xmax=L, vlines=vl)
+    mext = line_chart("c-mext", [
+        {"name": "dead (SW + SDL)", "x": r.xs, "y": r.M_sw + r.M_sdl, "slot": 1},
+        {"name": "live, max envelope", "x": r.xs, "y": r.M_ll_max, "slot": 2},
+        {"name": "live, min envelope", "x": r.xs, "y": r.M_ll_min, "slot": 2, "dash": True},
+    ], "x [m]", "Moment [kN·m], sagging +", "kN·m", xmin=0, xmax=L, vlines=vl)
+    muls = line_chart("c-mu", [
+        {"name": "Mu max (incl. 1.0·M2)", "x": r.xs, "y": r.Mu_max, "slot": 1},
+        {"name": "Mu min (incl. 1.0·M2)", "x": r.xs, "y": r.Mu_min, "slot": 2},
+    ], "x [m]", "Factored moment [kN·m], sagging +", "kN·m", xmin=0, xmax=L, vlines=vl)
+    mrows = []
+    for xv in pts:
+        g = [float(np.interp(xv, r.xs, a)) for a in (r.M1_eff, r.M2_eff, r.M_sw + r.M_sdl, r.M_ll_max,
+                                                    r.M_ll_min, r.Mu_max, r.Mu_min)]
+        mrows.append([f"{xv:.2f}"] + [f"{v:.1f}" for v in g])
+    mom = ("<h3>Prestress moments (effective)</h3>" + mpt
+           + "<h3>Service moments from external loads</h3>" + mext
+           + "<h3>Ultimate demand (capacity check not yet implemented)</h3>" + muls
+           + "<h3>Values at key points</h3>"
+           + _table(["x [m]", "M1", "M2", "Dead", "LL max", "LL min", "Mu max", "Mu min"], mrows)
+           + "<p class='cap'>At interior supports the moment is reported as the average of the two sides "
+             "unless rotational springs are used.</p>")
+
+    # stresses
+    def lim(key):
+        v = r.limits.get(f"concrete:{key}")
+        return v.value if v else None
+    st_html = ""
+    lim_map = {"transfer": ("transfer_tension", "transfer_compression"),
+               "service": ("service_tension", "service_compression_total"),
+               "sustained": (None, "service_compression_sustained")}
+    for st in r.stresses:
+        tk, ck = lim_map[st.name]
+        hl = []
+        if tk and lim(tk) is not None:
+            hl.append((lim(tk), f"tension {lim(tk):.2f}"))
+        if ck and lim(ck) is not None:
+            hl.append((-lim(ck), f"compr. -{lim(ck):.1f}"))
+        st_html += f"<h3>{E(st.name.capitalize())}</h3>" + line_chart(f"c-st-{st.name}", [
+            {"name": "top fibre, max", "x": r.xs, "y": st.top_max, "slot": 1},
+            {"name": "top fibre, min", "x": r.xs, "y": st.top_min, "slot": 1, "dash": True},
+            {"name": "bottom fibre, max", "x": r.xs, "y": st.bot_max, "slot": 2},
+            {"name": "bottom fibre, min", "x": r.xs, "y": st.bot_min, "slot": 2, "dash": True},
+        ], "x [m]", "Stress [MPa], tension +", "MPa", hlines=hl, xmin=0, xmax=L, vlines=vl)
+    st_html = ("<p class='cap'>Transfer: P at transfer + self weight. Service: P effective + SW + SDL + live "
+               "envelope. Sustained: P effective + SW + SDL + ψ<sub>2</sub>·live. Gross uncracked section.</p>"
+               + st_html)
+
+    # checks
+    crow = [[_status_badge(c.status), E(c.name), E(c.location), f"{c.demand:.2f}", f"{c.limit:.2f}", E(c.unit),
+             f"{c.ratio:.2f}", E(c.clause) + ("" if c.verified else " " + UNVERIFIED), E(c.note)]
+            for c in r.checks]
+    checks = (_table(["Status", "Check", "Location", "Demand", "Limit", "Unit", "Ratio", "Clause", "Note"], crow,
+                     "checks")
+              + "<p class='cap'>Stresses: tension +, compression −; compression checks compare magnitudes. "
+                "ADVISORY = a reference value (not a code limit) is exceeded; read the note. "
+                "Every code value is shown as <i>unverified</i> until it has been checked against the licensed "
+                "code text (see User manual → Code value register).</p>")
+
+    # verification
+    ver_md = to_markdown(verification_results, PLANNED)
+    ver = _md_html(_doc("verification.md")) + "<hr/>" + _md_html(ver_md)
+
+    tabs = [("summary", "Summary", summary), ("elev", "Elevation & tendon", elev),
+            ("force", "Tendon force", force), ("eq", "Equivalent loads", eq), ("mom", "Moments", mom),
+            ("stress", "Stresses", st_html), ("checks", "Checks", checks),
+            ("manual", "User manual", _md_html(_doc("user_manual.md"))),
+            ("theory", "Theory", _md_html(_doc("theory.md"))), ("verif", "Verification", ver)]
+    nav = "".join(f'<button class="tabbtn{" on" if i == 0 else ""}" data-tab="{k}">{E(t)}</button>'
+                  for i, (k, t, _) in enumerate(tabs))
+    panels = "".join(f'<section class="tab" id="tab-{k}"{"" if i == 0 else " hidden"}><h2>{E(t)}</h2>{body}</section>'
+                     for i, (k, t, body) in enumerate(tabs))
+    n_ver = sum(v.passed for v in verification_results)
+    return TEMPLATE.format(
+        title=E(m.title), css=CSS, js=JS, nav=nav, panels=panels, version=__version__,
+        date=_dt.datetime.now().strftime("%Y-%m-%d %H:%M"), code=E(m.code),
+        ver=f"{n_ver}/{len(verification_results)} verification cases pass")
+
+
+TEMPLATE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>{title}</title><style>{css}</style></head>
+<body><div class="page">
+<header><div><h1>{title}</h1>
+<div class="meta">ptconcrete {version} · {code} · {date} · {ver}</div></div>
+<button class="themebtn" type="button" aria-label="Toggle light/dark theme">◐</button></header>
+<nav>{nav}</nav>
+<main>{panels}</main>
+<footer>Generated by ptconcrete {version}. Results must be reviewed by a qualified engineer. Code values marked
+&#9888; unverified have not yet been checked against the licensed code texts.</footer>
+</div><script>{js}</script></body></html>"""
+
+CSS = """
+:root{color-scheme:light;--bg:#f9f9f9;--surf:#ffffff;--ink:#191919;--ink2:#666666;--grid:#e7e7e7;--axis:#c2c2c2;
+--border:rgba(11,11,11,.10);--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac;--s6:#008a17;
+--s7:#6a4ce2;--s8:#ec4647;--good:#0aac23;--goodtxt:#006c10;--warn:#fbb315;--crit:#dc3c3d;--member:#eceff3;--accent:#257de0}
+@media (prefers-color-scheme:dark){:root:where(:not([data-theme="light"])){color-scheme:dark;--bg:#0b0b0b;--surf:#191919;
+--ink:#efefef;--ink2:#9c9c9c;--grid:#303030;--axis:#474747;--border:rgba(255,255,255,.10);--s1:#338ced;--s2:#e76624;
+--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;--s6:#0aac23;--s7:#9887ef;--s8:#eb6263;--goodtxt:#53c556;--member:#262a30;--accent:#338ced}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0b0b0b;--surf:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#303030;
+--axis:#474747;--border:rgba(255,255,255,.10);--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;
+--s6:#0aac23;--s7:#9887ef;--s8:#eb6263;--goodtxt:#53c556;--member:#262a30;--accent:#338ced}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+.page{max-width:1100px;margin:0 auto;padding:16px}
+header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+h1{font-size:20px;margin:4px 0}h2{font-size:18px;margin:8px 0 12px}h3{font-size:15px;margin:22px 0 8px}
+.meta{color:var(--ink2);font-size:12.5px}
+.themebtn{background:var(--surf);color:var(--ink);border:1px solid var(--border);border-radius:8px;padding:4px 10px;cursor:pointer;font-size:16px}
+nav{display:flex;flex-wrap:wrap;gap:4px;margin:14px 0;border-bottom:1px solid var(--border);padding-bottom:8px}
+.tabbtn{background:none;border:1px solid transparent;border-radius:8px;padding:6px 11px;color:var(--ink2);cursor:pointer;font:inherit}
+.tabbtn:hover{background:var(--surf);color:var(--ink)}
+.tabbtn.on{background:var(--surf);color:var(--ink);border-color:var(--border);font-weight:600}
+section.tab{background:var(--surf);border:1px solid var(--border);border-radius:12px;padding:16px 18px 22px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px}
+.card{border:1px solid var(--border);border-radius:10px;padding:10px 12px}
+.cl{color:var(--ink2);font-size:12px}.cv{font-size:20px;font-weight:600;margin:2px 0}.cs{color:var(--ink2);font-size:12px}
+.tablewrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
+th,td{border-bottom:1px solid var(--border);padding:5px 8px;text-align:left;vertical-align:top}
+th{color:var(--ink2);font-weight:600;font-size:12px}
+.chart{margin:6px 0;position:relative}
+.chart-svg{width:100%;height:auto;display:block}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12.5px;color:var(--ink2);margin:4px 0 2px}
+.lg{display:inline-flex;align-items:center;gap:6px}
+.grid{stroke:var(--grid);stroke-width:1}.axis{stroke:var(--axis);stroke-width:1}
+.tick{fill:var(--ink2);font-size:11.5px}.axlabel{fill:var(--ink2);font-size:12px}
+.ln{fill:none;stroke-width:2;stroke-linejoin:round}
+.href{stroke:var(--ink2);stroke-dasharray:3 4;stroke-width:1.2}.vref{stroke:var(--grid);stroke-width:1}
+.reflabel{fill:var(--ink2);font-size:11px}
+.xhair{stroke:var(--ink2);stroke-width:1}.hit{fill:transparent;cursor:crosshair}
+.member{fill:var(--member);stroke:var(--axis);stroke-width:1.2}
+.flange{stroke:var(--axis);stroke-dasharray:4 4}
+.centroid{stroke:var(--ink2);stroke-dasharray:8 4 2 4;stroke-width:1}
+.tendon{fill:none;stroke:var(--s1);stroke-width:2.6}
+.key{fill:var(--s1);stroke:var(--surf);stroke-width:2}.infl{fill:var(--surf);stroke:var(--s1);stroke-width:1.8}
+.cgslabel{fill:var(--ink);font-size:12px;font-weight:600}
+.support{fill:var(--ink2)}.dim{stroke:var(--ink2);stroke-width:1}
+.tip{position:absolute;pointer-events:none;background:var(--surf);color:var(--ink);border:1px solid var(--border);
+border-radius:8px;padding:6px 9px;font-size:12px;box-shadow:0 2px 10px rgba(0,0,0,.15);white-space:nowrap;z-index:5}
+.tip .sw{display:inline-block;width:10px;height:3px;margin-right:6px;vertical-align:middle}
+.cap{color:var(--ink2);font-size:12.5px}
+.badge{display:inline-block;border-radius:6px;padding:1px 6px;font-size:11.5px;font-weight:600;white-space:nowrap}
+.badge.good{color:var(--goodtxt);border:1px solid var(--good)}
+.badge.crit{color:#fff;background:var(--crit)}
+.badge.warn{color:#0b0b0b;background:var(--warn)}
+footer{color:var(--ink2);font-size:12px;margin:16px 4px}
+section.tab pre{background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;overflow-x:auto;font-size:12.5px}
+section.tab code{font-family:ui-monospace,"JetBrains Mono",Consolas,monospace;font-size:12.5px}
+section.tab blockquote{border-left:3px solid var(--axis);margin:8px 0;padding:2px 12px;color:var(--ink2)}
+@media (max-width:640px){.page{padding:10px}section.tab{padding:12px}.cv{font-size:17px}}
+@media print{nav,.themebtn{display:none}section.tab{display:block!important;break-before:page;border:none}}
+"""
+
+JS = r"""
+(function(){
+const btns=document.querySelectorAll('.tabbtn');
+btns.forEach(b=>b.addEventListener('click',()=>{btns.forEach(x=>x.classList.toggle('on',x===b));
+document.querySelectorAll('section.tab').forEach(s=>s.hidden=(s.id!=='tab-'+b.dataset.tab));
+try{localStorage.setItem('pt-tab',b.dataset.tab)}catch(e){}}));
+try{const t=localStorage.getItem('pt-tab');const b=t&&document.querySelector('.tabbtn[data-tab="'+t+'"]');if(b)b.click()}catch(e){}
+const tb=document.querySelector('.themebtn');tb.addEventListener('click',()=>{const r=document.documentElement;
+const dark=r.dataset.theme?r.dataset.theme==='dark':matchMedia('(prefers-color-scheme: dark)').matches;
+r.dataset.theme=dark?'light':'dark'});
+function interp(xs,ys,x){let lo=0,hi=xs.length-1;if(x<=xs[0])return ys[0];if(x>=xs[hi])return ys[hi];
+while(hi-lo>1){const m=(lo+hi)>>1;if(xs[m]<=x)lo=m;else hi=m}const d=xs[hi]-xs[lo];
+return d?ys[lo]+(ys[hi]-ys[lo])*(x-xs[lo])/d:ys[hi]}
+document.querySelectorAll('figure.chart').forEach(fig=>{
+ const meta=JSON.parse(fig.querySelector('.chart-data').textContent);
+ const svg=fig.querySelector('svg.chart-svg'),hit=svg.querySelector('.hit'),xh=svg.querySelector('.xhair'),tip=fig.querySelector('.tip');
+ hit.addEventListener('pointermove',ev=>{const r=svg.getBoundingClientRect();const sx=(ev.clientX-r.left)*meta.W/r.width;
+  const x=meta.x0+(sx-meta.pl)/(meta.pr-meta.pl)*(meta.x1-meta.x0);
+  xh.setAttribute('x1',sx);xh.setAttribute('x2',sx);xh.setAttribute('visibility','visible');
+  let h='<b>x = '+x.toFixed(2)+' m</b>';
+  meta.series.forEach(s=>{h+='<br><span class="sw" style="background:var(--s'+s.slot+')"></span>'+s.name+': <b>'+
+   interp(s.x,s.y,x).toFixed(Math.abs(interp(s.x,s.y,x))>=100?0:2)+'</b> '+meta.unit});
+  tip.innerHTML=h;tip.hidden=false;const fr=fig.getBoundingClientRect();
+  let left=ev.clientX-fr.left+14;if(left+tip.offsetWidth>fr.width)left=ev.clientX-fr.left-tip.offsetWidth-14;
+  tip.style.left=Math.max(0,left)+'px';tip.style.top=(ev.clientY-fr.top+12)+'px'});
+ hit.addEventListener('pointerleave',()=>{tip.hidden=true;xh.setAttribute('visibility','hidden')});
+});
+})();
+"""

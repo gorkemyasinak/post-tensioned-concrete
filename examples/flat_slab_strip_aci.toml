@@ -1,0 +1,73 @@
+# Example 1 - three-span post-tensioned flat-slab design strip (ACI 318-19)
+# Units: spans in m, section and CGS in mm, stresses in MPa, loads in kN/m2 (see [loads]).
+# Friction values below are TYPICAL monostrand values used for illustration only:
+# take mu and K from the ETA / supplier data of the system actually used.
+
+[project]
+title  = "Example 1 - 3-span PT flat slab strip (ACI 318-19)"
+code   = "ACI318-19"          # "ACI318-19" or "EC2-2004"
+member = "two-way slab"       # "two-way slab" or "beam"
+
+[section]
+type = "rectangle"
+b = 8000      # design strip width [mm]
+h = 250       # slab thickness [mm]
+
+[concrete]
+fc  = 35      # f'c [MPa]
+fci = 25      # strength at stressing [MPa]
+density = 25  # kN/m3
+
+[strand]
+type  = "A416-270-0.5"        # preset (see user manual) or give area/fpk/fp01k/Ep
+count = 22                    # strands in the strip
+
+[stressing]
+end = "left"                  # "left", "right" or "both"
+sigma_jack = 0.80             # <= 1.0: ratio of fpk ; > 1.0: stress in MPa
+anchor_set = 6                # wedge draw-in [mm]
+groups = 4                    # sequential stressing groups (elastic shortening)
+
+[friction]
+convention = "ACI"            # P = Pj exp(-(mu*alpha + K*x))
+mu = 0.07                     # 1/rad
+K_per_ft = 0.001              # wobble per ft (converted to per m internally)
+
+[long_term]
+method = "lump_sum"           # "lump_sum", "ec2" or "none"
+loss = 100                    # MPa
+
+[loads]
+superimposed_dead = 1.5       # kN/m2
+live = 3.0                    # kN/m2
+load_unit = "kN/m2"           # multiplied by the strip width
+psi2 = 0.3                    # sustained part of live load
+live_pattern = true
+
+# Tendon profile by CGS (height of strand centroid above the soffit, mm)
+[[spans]]
+length = 8.0
+cgs_left = 125                # exterior anchor at mid-depth
+cgs_low = 35
+cgs_right = 215
+low_at = 0.45
+infl_left = 0.0               # simple parabola from the exterior anchor
+infl_right = 0.10
+
+[[spans]]
+length = 9.0
+cgs_left = 215
+cgs_low = 35
+cgs_right = 215
+low_at = 0.5
+infl_left = 0.10
+infl_right = 0.10
+
+[[spans]]
+length = 8.0
+cgs_left = 215
+cgs_low = 35
+cgs_right = 125
+low_at = 0.55
+infl_left = 0.10
+infl_right = 0.0

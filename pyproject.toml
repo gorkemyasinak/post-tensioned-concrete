@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ptconcrete"
+version = "0.1.0"
+description = "Post-tensioned concrete design toolkit: tendon profiles by CGS, prestress losses, secondary moments, service checks and a built-in verification suite."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["numpy>=2.0", "markdown>=3.4"]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+ptconcrete = "ptconcrete.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+ptconcrete = ["docs/*.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

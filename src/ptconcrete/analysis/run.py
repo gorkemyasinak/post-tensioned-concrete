@@ -1,0 +1,336 @@
+"""Full analysis pipeline for one model.
+
+Steps (each documented in docs/theory.md):
+
+ 1. Discretise the member and build the tendon profile from the CGS input.
+ 2. Friction from the stressing end(s)                -> sigma_fr(x)
+ 3. Anchor set at each live end                       -> sigma_set(x)
+ 4. Elastic shortening (sequential stressing)          -> sigma_t(x)   ("at transfer")
+ 5. Long-term losses (lump sum or EC2 Eq. 5.46)        -> sigma_eff(x) ("effective")
+ 6. Prestress moments: primary M1 = -P e, secondary M2 by imposed curvature
+ 7. External moments: self weight, superimposed dead, live (pattern envelope)
+ 8. Fibre stresses at transfer, service (total) and sustained (quasi-permanent)
+ 9. Equivalent (balancing) loads per parabolic segment and per span
+10. Code checks (stressing limits, stress limits, precompression) and ULS demand
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from ..codes import get_code
+from ..codes.base import Check, CodeValue, check_max, check_min
+from ..geometry import TendonProfile, build_profile
+from ..losses.anchor_set import apply_anchor_set
+from ..losses.elastic_shortening import elastic_shortening_loss
+from ..losses.friction import friction_stress
+from ..losses.long_term import ec2_time_dependent_loss
+from ..losses.relaxation import ec2_relaxation_ratio
+from ..model import Model
+from ..section import SectionProps
+from .beam import ContinuousBeam
+
+
+@dataclass
+class StressState:
+    """Fibre stress envelopes at the beam stations [MPa], tension positive."""
+
+    name: str
+    top_max: np.ndarray
+    top_min: np.ndarray
+    bot_max: np.ndarray
+    bot_min: np.ndarray
+
+
+@dataclass
+class SegmentLoad:
+    x0: float
+    x1: float
+    w_up: float    # kN/m, upward positive (effective prestress)
+
+
+@dataclass
+class Results:
+    model: Model
+    profile: TendonProfile
+    props: SectionProps
+    x: np.ndarray                 # node coordinates [m]
+    cgs: np.ndarray               # CGS height [mm]
+    e: np.ndarray                 # eccentricity [m], + below centroid
+    theta: np.ndarray             # cumulative angle from left end [rad]
+    sigma_friction: np.ndarray    # MPa (envelope if both ends)
+    sigma_set: np.ndarray         # MPa after anchor set
+    sigma_transfer: np.ndarray    # MPa after elastic shortening
+    sigma_eff: np.ndarray         # MPa after long-term losses
+    loss_es: float
+    loss_lt: float
+    anchor_info: list[dict]
+    elongation_mm: dict
+    xs: np.ndarray                # beam stations [m]
+    M1_eff: np.ndarray
+    M2_eff: np.ndarray
+    M2_transfer: np.ndarray
+    M1_transfer: np.ndarray
+    M_sw: np.ndarray
+    M_sdl: np.ndarray
+    M_ll_max: np.ndarray
+    M_ll_min: np.ndarray
+    Mu_max: np.ndarray
+    Mu_min: np.ndarray
+    stresses: list[StressState]
+    segment_loads: list[SegmentLoad]
+    point_loads: list[tuple[float, float, str]]   # (x, F_up kN, label)
+    span_balance: list[dict]
+    checks: list[Check]
+    limits: dict[str, CodeValue]
+    precompression: float
+    notes: list[str] = field(default_factory=list)
+
+
+def _nodes(model: Model, supports: list[float]) -> np.ndarray:
+    pts = []
+    for a, b in zip(supports[:-1], supports[1:]):
+        pts.append(np.linspace(a, b, model.elements_per_span + 1)[:-1])
+    pts.append(np.array([supports[-1]]))
+    return np.concatenate(pts)
+
+
+def _interp_stations(xs: np.ndarray, x: np.ndarray, v: np.ndarray) -> np.ndarray:
+    return np.interp(xs, x, v)
+
+
+def analyse(model: Model) -> Results:
+    code = get_code(model.code)
+    notes: list[str] = []
+    profile = build_profile(model.spans)
+    props = model.section.props()
+    x = _nodes(model, profile.supports)
+    L = profile.length
+    cgs_m = profile.y(x)
+    e = props.yb - cgs_m
+    theta_l = profile.angle_from_left(x)
+    Ep = model.strand.Ep
+    fr = model.friction
+    if fr.convention != code.FRICTION_CONVENTION:
+        notes.append(f"Friction coefficients are given in the {fr.convention} convention while the "
+                     f"design code is {model.code}. This is allowed (the convention is applied "
+                     f"explicitly) but confirm that mu and the wobble value come from the same source.")
+
+    # 2-3 friction and anchor set
+    anchor_info = []
+    elong = {}
+    sig_left = sig_right = None
+    if model.stressing_end in ("left", "both"):
+        sf = friction_stress(model.sigma_jack, theta_l, x, fr)
+        r = apply_anchor_set(x, sf, Ep, model.anchor_set)
+        sig_left = (sf, r.sigma)
+        anchor_info.append({"end": "left", "L_set": r.L_set, "short": r.short_tendon,
+                            "loss": r.loss_at_anchor, "sigma_anchor": r.sigma[0],
+                            "sigma_at_Lset": r.sigma_at_Lset})
+    if model.stressing_end in ("right", "both"):
+        xr = (L - x)[::-1]
+        th_r = profile.angle_from_right(x)[::-1]
+        sf = friction_stress(model.sigma_jack, th_r, xr, fr)
+        r = apply_anchor_set(xr, sf, Ep, model.anchor_set)
+        sig_right = (sf[::-1], r.sigma[::-1])
+        anchor_info.append({"end": "right", "L_set": r.L_set, "short": r.short_tendon,
+                            "loss": r.loss_at_anchor, "sigma_anchor": r.sigma[0],
+                            "sigma_at_Lset": r.sigma_at_Lset})
+    if model.stressing_end not in ("left", "right", "both"):
+        raise ValueError("stressing.end must be 'left', 'right' or 'both'")
+    if sig_left and sig_right:
+        s_fr = np.maximum(sig_left[0], sig_right[0])
+        s_set = np.maximum(sig_left[1], sig_right[1])
+        cross = int(np.argmin(np.abs(sig_left[0] - sig_right[0])))
+        elong["left"] = np.trapezoid(s_fr[:cross + 1], x[:cross + 1]) / Ep * 1000.0
+        elong["right"] = np.trapezoid(s_fr[cross:], x[cross:]) / Ep * 1000.0
+    else:
+        s_fr, s_set = sig_left if sig_left else sig_right
+        elong[model.stressing_end] = np.trapezoid(s_fr, x) / Ep * 1000.0
+
+    beam = ContinuousBeam(x, profile.supports, model.concrete.modulus(model.code) * 1000.0 * props.I,
+                          model.rot_springs)
+    EI = beam.EI
+    xs_mid = 0.5 * (x[1:] + x[:-1])
+    e_mid = props.yb - profile.y(xs_mid)
+
+    def pt_moments(sigma_nodes: np.ndarray):
+        P_nodes = sigma_nodes * model.Aps / 1000.0          # kN
+        P_mid = np.interp(xs_mid, x, P_nodes)
+        res = beam.solve(kappa0=(-P_mid * e_mid) / EI)
+        M1 = -np.interp(res.x, x, P_nodes) * np.interp(res.x, x, e)
+        return M1, res.M, res.x
+
+    sw = props.A * model.concrete.density                     # kN/m
+    ne = len(x) - 1
+    r_sw = beam.solve(q=np.full(ne, sw))
+    xs = r_sw.x
+    M_sw = r_sw.M
+
+    def node_avg(Mst: np.ndarray) -> np.ndarray:
+        pairs = Mst.reshape(-1, 2)
+        out = np.empty(len(x))
+        out[0] = pairs[0, 0]
+        out[-1] = pairs[-1, 1]
+        out[1:-1] = 0.5 * (pairs[:-1, 1] + pairs[1:, 0])
+        return out
+
+    # 4 elastic shortening
+    A_mm2 = props.A * 1e6
+    M1s, M2s, _ = pt_moments(s_set)
+    Mn = node_avg(M1s + M2s + M_sw)
+    P_set = s_set * model.Aps / 1000.0
+    sigma_c = P_set / props.A / 1000.0 - Mn * e / props.I / 1000.0   # compression +, MPa
+    Eci = model.concrete.modulus(model.code, at_transfer=True)
+    loss_es = elastic_shortening_loss(float(np.mean(sigma_c)), Ep, Eci, model.stressing_groups)
+    s_t = s_set - loss_es
+
+    # line loads
+    w = model.width if model.loads.load_unit == "kN/m2" else 1.0
+    q_sdl = model.loads.superimposed_dead * w
+    q_ll = model.loads.live * w
+    M_sdl = beam.solve(q=np.full(ne, q_sdl)).M
+    span_of_el = np.repeat(np.arange(len(model.spans)), model.elements_per_span)
+    ll_parts = []
+    for j in range(len(model.spans)):
+        qj = np.where(span_of_el == j, q_ll, 0.0)
+        ll_parts.append(beam.solve(q=qj).M)
+    ll_parts = np.array(ll_parts)
+    if model.loads.live_pattern:
+        M_ll_max = np.clip(ll_parts, 0, None).sum(axis=0)
+        M_ll_min = np.clip(ll_parts, None, 0).sum(axis=0)
+    else:
+        M_ll_max = M_ll_min = ll_parts.sum(axis=0)
+    M_ll_all = ll_parts.sum(axis=0)
+
+    # 5 long-term
+    lt = model.long_term
+    if lt.method == "lump_sum":
+        loss_lt = lt.loss
+    elif lt.method == "none":
+        loss_lt = 0.0
+    elif lt.method == "ec2":
+        M1t, M2t, _ = pt_moments(s_t)
+        Mqp = node_avg(M1t + M2t + M_sw + M_sdl + model.loads.psi2 * M_ll_all)
+        P_t = s_t * model.Aps / 1000.0
+        sc_qp = float(np.mean(P_t / props.A / 1000.0 - Mqp * e / props.I / 1000.0))
+        s_pi = float(np.mean(s_t))
+        d_pr = ec2_relaxation_ratio(s_pi / model.strand.fpk, lt.t_hours, lt.rho1000, lt.relax_class) * s_pi
+        zcp = float(np.sqrt(np.mean(e**2)))
+        loss_lt = ec2_time_dependent_loss(lt.eps_cs, Ep, model.concrete.modulus(model.code), lt.phi,
+                                          sc_qp, d_pr, model.Aps / 1e6, props.A, props.I, zcp)
+        notes.append(f"EC2 Eq. 5.46: sigma_c,QP(avg) = {sc_qp:.2f} MPa, relaxation = {d_pr:.1f} MPa, "
+                     f"z_cp(rms) = {zcp*1000:.0f} mm, phi = {lt.phi}, eps_cs = {lt.eps_cs:.2e}.")
+    else:
+        raise ValueError("long_term.method must be 'lump_sum', 'ec2' or 'none'")
+    s_eff = s_t - loss_lt
+
+    # 6 PT moments
+    M1_t, M2_t, _ = pt_moments(s_t)
+    M1_e, M2_e, _ = pt_moments(s_eff)
+
+    # 8 stresses
+    A, I, yb, yt = props.A, props.I, props.yb, props.yt
+    P_t_st = _interp_stations(xs, x, s_t) * model.Aps / 1000.0
+    P_e_st = _interp_stations(xs, x, s_eff) * model.Aps / 1000.0
+
+    def fibre(P, Mmax, Mmin, name):
+        top = [-P / A / 1000 - M * yt / I / 1000 for M in (Mmax, Mmin)]
+        bot = [-P / A / 1000 + M * yb / I / 1000 for M in (Mmax, Mmin)]
+        return StressState(name, np.maximum(*top), np.minimum(*top), np.maximum(*bot), np.minimum(*bot))
+
+    Mpt_t, Mpt_e = M1_t + M2_t, M1_e + M2_e
+    st_transfer = fibre(P_t_st, Mpt_t + M_sw, Mpt_t + M_sw, "transfer")
+    base = Mpt_e + M_sw + M_sdl
+    st_total = fibre(P_e_st, base + M_ll_max, base + M_ll_min, "service")
+    p2 = model.loads.psi2
+    st_sust = fibre(P_e_st, base + p2 * M_ll_max, base + p2 * M_ll_min, "sustained")
+
+    # 9 equivalent loads (effective prestress)
+    seg_loads = []
+    for seg in profile.segments:
+        m = (x >= seg.x0) & (x <= seg.x1)
+        P_avg = float(np.mean(s_eff[m])) * model.Aps / 1000.0
+        seg_loads.append(SegmentLoad(seg.x0, seg.x1, P_avg * seg.curvature))
+    point_loads = []
+    for xk, dslope in profile.kinks():
+        Pk = float(np.interp(xk, x, s_eff)) * model.Aps / 1000.0
+        point_loads.append((xk, Pk * dslope, "kink"))
+    for xe_, sgn in ((0.0, 1.0), (L, -1.0)):
+        Pk = float(np.interp(xe_, x, s_eff)) * model.Aps / 1000.0
+        slope = float(profile.slope(xe_)[0])
+        # anchor force acts on the concrete along the tendon tangent, pointing into the member
+        point_loads.append((xe_, sgn * Pk * slope, "anchor (vertical)"))
+    # Balanced load of a span = length-weighted upward load of the two parabolas that meet at
+    # the low point (the "central" concave-up region). The downward reverse-curvature loads
+    # near the supports are reported separately; they are carried directly into the supports.
+    span_balance = []
+    for j, (a, b) in enumerate(zip(profile.supports[:-1], profile.supports[1:])):
+        xl = a + model.spans[j].low_at * (b - a)
+        central = [sl for sl in seg_loads if abs(sl.x1 - xl) < 1e-9 or abs(sl.x0 - xl) < 1e-9]
+        w_bal = sum(sl.w_up * (sl.x1 - sl.x0) for sl in central) / sum(sl.x1 - sl.x0 for sl in central)
+        reverse = [sl.w_up for sl in seg_loads if sl.x0 >= a - 1e-9 and sl.x1 <= b + 1e-9 and sl not in central]
+        span_balance.append({"span": j + 1, "w_bal": w_bal, "w_reverse": reverse, "sw": sw, "sdl": q_sdl,
+                             "pct_sw": 100.0 * w_bal / sw,
+                             "pct_dead": 100.0 * w_bal / (sw + q_sdl) if sw + q_sdl else float("nan")})
+
+    # 10 checks
+    checks: list[Check] = []
+    s = model.strand
+    lim_t = code.stressing_limits(s.fpk, s.fp01k)
+    checks.append(check_max("Jacking stress", model.sigma_jack, lim_t["jacking"], "live end"))
+    if model.code == "ACI318-19":
+        for a in anchor_info:
+            checks.append(check_max("Stress at anchorage after transfer", a["sigma_anchor"],
+                                    lim_t["anchorage_after_transfer"], f"{a['end']} anchor"))
+        lim_c = code.concrete_stress_limits(model.concrete.fc, model.concrete.fci, model.member)
+    else:
+        i_max = int(np.argmax(s_set))
+        checks.append(check_max("Max tendon stress after seating", float(s_set[i_max]),
+                                lim_t["after_transfer_max"], f"x = {x[i_max]:.2f} m",
+                                "Often governs at x = L_set, not at the anchor"))
+        lim_c = code.concrete_stress_limits(model.concrete.fc, model.concrete.fci,
+                                            model.concrete.fctm(), model.concrete.fctm(True))
+
+    def worst(arr_max, arr_min):
+        return float(np.max(arr_max)), float(xs[np.argmax(arr_max)]), float(np.min(arr_min)), float(xs[np.argmin(arr_min)])
+
+    for stt, ten_key, comp_key in ((st_transfer, "transfer_tension", "transfer_compression"),
+                                   (st_total, "service_tension", "service_compression_total"),
+                                   (st_sust, None, "service_compression_sustained")):
+        for fib, mx, mn in (("top", stt.top_max, stt.top_min), ("bottom", stt.bot_max, stt.bot_min)):
+            tmax, xt, cmin, xc = worst(mx, mn)
+            if ten_key and tmax > 0:
+                adv = lim_c[ten_key].advisory
+                checks.append(check_max(f"{stt.name.capitalize()} tension, {fib} fibre", tmax,
+                                        lim_c[ten_key], f"x = {xt:.2f} m",
+                                        "Exceeding f_ctm: section cracks - crack-width check required "
+                                        "(not implemented in v0.1)" if adv and tmax > lim_c[ten_key].value else ""))
+            checks.append(check_max(f"{stt.name.capitalize()} compression, {fib} fibre", cmin,
+                                    lim_c[comp_key], f"x = {xc:.2f} m"))
+    precomp = float(np.mean(s_eff)) * model.Aps / 1000.0 / A / 1000.0
+    pc = code.min_precompression()
+    if model.member == "two-way slab":
+        c = check_min("Average effective precompression P/A", precomp, pc)
+        if pc.advisory:
+            c = Check(c.name, c.clause, c.demand, c.limit, c.unit, c.ok, c.kind, c.location,
+                      "guidance value", c.verified, True)
+        checks.append(c)
+
+    # ULS demand (capacity not implemented in v0.1)
+    gf = code.LOAD_FACTORS
+    Mu_dead = gf["dead"] * (M_sw + M_sdl) + gf["secondary"] * M2_e
+    Mu_max = Mu_dead + gf["live"] * M_ll_max
+    Mu_min = Mu_dead + gf["live"] * M_ll_min
+    notes.append(f"ULS demand uses {code.LOAD_FACTOR_CLAUSE}. Flexural capacity check is not implemented "
+                 f"in v0.1 - see the roadmap in the user manual.")
+    if model.loads.live_pattern:
+        notes.append("Live load: envelope of every span-loading pattern (influence superposition).")
+
+    limits = {**{f"tendon:{k}": v for k, v in lim_t.items()}, **{f"concrete:{k}": v for k, v in lim_c.items()}}
+    return Results(model, profile, props, x, cgs_m * 1000.0, e, theta_l, s_fr, s_set, s_t, s_eff,
+                   loss_es, loss_lt, anchor_info, elong, xs, M1_e, M2_e, M2_t, M1_t, M_sw, M_sdl,
+                   M_ll_max, M_ll_min, Mu_max, Mu_min, [st_transfer, st_total, st_sust],
+                   seg_loads, point_loads, span_balance, checks, limits, precomp, notes)

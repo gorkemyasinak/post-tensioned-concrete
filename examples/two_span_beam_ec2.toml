@@ -1,0 +1,62 @@
+# Example 2 - two-span bonded post-tensioned T-beam (EN 1992-1-1:2004)
+[project]
+title  = "Example 2 - 2-span bonded PT T-beam (EC2)"
+code   = "EC2-2004"
+member = "beam"
+
+[section]
+type = "T"
+bf = 2400     # flange width [mm]
+hf = 200      # flange thickness [mm]
+bw = 500      # web width [mm]
+h  = 900      # total depth [mm]
+
+[concrete]
+fc  = 40      # fck [MPa]
+fci = 30
+
+[strand]
+type  = "Y1860S7-15.7"
+count = 12                    # one 12-strand tendon
+
+[stressing]
+end = "both"
+sigma_jack = 0.75
+anchor_set = 6
+groups = 1
+
+[friction]
+convention = "EC2"            # P = Pmax exp(-mu(theta + k x))
+mu = 0.19                     # internal tendon, corrugated steel duct
+wobble = 0.0075               # k, rad/m
+
+[long_term]
+method = "ec2"
+phi = 2.0
+eps_cs = 0.0004
+rho1000 = 2.5
+relax_class = 2
+
+[loads]
+superimposed_dead = 15.0      # kN/m
+live = 20.0                   # kN/m
+load_unit = "kN/m"
+psi2 = 0.3
+
+[[spans]]
+length = 18.0
+cgs_left = 450                # anchor at the centroid region
+cgs_low = 120
+cgs_right = 780
+low_at = 0.42
+infl_left = 0.0
+infl_right = 0.10
+
+[[spans]]
+length = 18.0
+cgs_left = 780
+cgs_low = 120
+cgs_right = 450
+low_at = 0.58
+infl_left = 0.10
+infl_right = 0.0

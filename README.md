@@ -1,15 +1,45 @@
 # post-tensioned-concrete
 
-Ardgermeli (post-tensioned) beton tasarımı üzerine derinlemesine araştırma ve doğrulama kaynakları.
-Deep-dive research on post-tensioned concrete design and open-source verification resources.
+Research and an open, verified calculation tool for **post-tensioned (PT) concrete design**.
 
-## Raporlar / Reports
+## ptconcrete - the calculation tool (v0.1, development preview)
 
-| Dil | Markdown | PDF |
+`ptconcrete` is a Python package that analyses post-tensioned beams and slab strips:
+
+* tendon profile entered with **CGS heights** (support / low point / support, reversed parabolas, inflection points)
+* **longitudinal section drawing** of the member and tendon
+* prestress losses: friction (EC2 and ACI conventions), anchor set, elongation, elastic shortening,
+  long-term (lump sum or EC2 Eq. 5.46 with relaxation)
+* equivalent (balancing) loads, **primary and secondary (hyperstatic) moments**
+* service stresses at transfer / service / sustained loading with live-load pattern envelope
+* stressing limits and stress checks for **ACI 318-19** and **EN 1992-1-1:2004**, ULS demand incl. 1.0·M2
+* a self-contained HTML report with a built-in **user manual, theory manual and verification results**
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -e ".[dev]"
+ptconcrete run examples/flat_slab_strip_aci.toml -o slab.html
+ptconcrete verify            # 13 verification cases
+pytest
+```
+
+Example reports (open in a browser): [`examples/output/`](examples/output/).
+
+| Documentation | |
+|---|---|
+| User manual | [`src/ptconcrete/docs/user_manual.md`](src/ptconcrete/docs/user_manual.md) |
+| Theory manual | [`src/ptconcrete/docs/theory.md`](src/ptconcrete/docs/theory.md) |
+| Verification method | [`src/ptconcrete/docs/verification.md`](src/ptconcrete/docs/verification.md) |
+| Verification results | [`docs/VERIFICATION_RESULTS.md`](docs/VERIFICATION_RESULTS.md) |
+
+> ⚠ All code values in v0.1 are flagged **unverified** (not yet checked against the licensed code
+> texts). Results must be reviewed by a qualified engineer.
+
+## Research reports
+
+| Language | Markdown | PDF |
 |---|---|---|
 | Türkçe | [Ardgermeli beton tasarımı ve doğrulama](reports/Ardgermeli%20beton%20tasarımı%20ve%20doğrulama.md) | [PDF](reports/pdf/Ardgermeli%20beton%20tasarımı%20ve%20doğrulama.pdf) |
 | English | [Post-tensioned concrete design and verification](reports/Post-tensioned%20concrete%20design%20and%20verification.md) | [PDF](reports/pdf/Post-tensioned%20concrete%20design%20and%20verification.pdf) |
 
-Ham araştırma notları (İngilizce, kaynak URL'leriyle): [`research_notes/`](research_notes/)
-
-> ⚠ Raporda "⚠ doğrulanmalı / ⚠ verify" ile işaretli yönetmelik değerleri lisanslı yönetmelik metinlerinden kontrol edilmelidir.
+Raw research notes with source URLs: [`research_notes/`](research_notes/)

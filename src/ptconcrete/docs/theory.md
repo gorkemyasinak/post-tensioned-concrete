@@ -1,0 +1,195 @@
+# ptconcrete - Theory manual
+
+This chapter explains **how** every result is computed, so that each number in the report can
+be traced and reproduced by hand. Section numbers are referenced from the code docstrings.
+Verification cases (V01...) that test each step are listed in the margin notes.
+
+## 1. Tendon geometry from CGS heights
+
+Each span is split at its low point x<sub>L</sub> = `low_at`·L. Each half is either
+
+* **one parabola** (inflection distance = 0): horizontal tangent at the low point,
+  y(x) = y<sub>low</sub> + c·(x − x<sub>L</sub>)², c = (y<sub>support</sub> − y<sub>low</sub>)/(x<sub>support</sub> − x<sub>L</sub>)²; or
+* **two parabolas** (reversed parabola): horizontal tangent at the support (high point) and at
+  the low point, joined at the inflection point x<sub>i</sub> with a common tangent.
+
+**Inflection height.** Let the high point be (x<sub>0</sub>, y<sub>0</sub>) and the low point (x<sub>1</sub>, y<sub>1</sub>),
+D = x<sub>1</sub> − x<sub>0</sub>, and the inflection at x<sub>i</sub> = x<sub>0</sub> + λD. Parabola 1: y = y<sub>0</sub> + a(x − x<sub>0</sub>)²,
+slope at x<sub>i</sub> = 2aλD. Parabola 2: y = y<sub>1</sub> + b(x − x<sub>1</sub>)², slope at x<sub>i</sub> = −2b(1 − λ)D.
+Equal heights and equal slopes give a·λ² D² − b(1 − λ)² D² = y<sub>1</sub> − y<sub>0</sub> and aλ = −b(1 − λ),
+hence aλD² = y<sub>1</sub> − y<sub>0</sub> and
+
+  **y<sub>i</sub> = y<sub>0</sub> + λ (y<sub>1</sub> − y<sub>0</sub>)**  - the inflection point lies on the chord.
+
+Each segment is stored as y = y<sub>0</sub> + s<sub>0</sub>(x − x<sub>0</sub>) + c(x − x<sub>0</sub>)², with constant curvature y'' = 2c.
+
+**Cumulative angle.** The angular deviation used for friction is the sum of absolute angle
+changes, θ(x) = Σ |atan s<sub>end</sub> − atan s<sub>start</sub>| over the segments passed, plus the angle of any
+kink (slope discontinuity, e.g. where two simple parabolas meet over a support).
+
+**Eccentricity.** e(x) = y<sub>b</sub> − CGS(x), positive below the centroid.
+
+## 2. Friction (V01, V02, V04)
+
+| Convention | Formula | Wobble |
+|---|---|---|
+| EC2 Eq. 5.45 | σ(x) = σ<sub>max</sub> · e<sup>−μ(θ + k·x)</sup> | k [rad/m] multiplied by μ |
+| ACI / AASHTO / PTI | σ(x) = σ<sub>j</sub> · e<sup>−(μ·α + K·x)</sup> | K [1/m] not multiplied by μ |
+
+The two are equivalent when K = μ·k. Using an EC2 k as an ACI K overstates the wobble loss by
+about 1/μ (≈ 5×); V04 quantifies this (1361.5 vs 1134.7 MPa at the dead end of the B1 tendon).
+x is measured from the live end along the horizontal projection.
+
+## 3. Anchor set (V01, V02, V12)
+
+At lock-off the wedges draw in by Δ<sub>set</sub>. Near the anchor the strand shortens and friction
+reverses, so the stress diagram after seating is the **mirror image** of the friction diagram
+about the horizontal line σ* = σ(L<sub>set</sub>):
+
+  σ<sub>after</sub>(x) = 2σ* − σ(x) for x < L<sub>set</sub>, unchanged beyond.
+
+The shortening must equal the wedge set:
+
+  (1/E<sub>p</sub>) ∫<sub>0</sub><sup>L<sub>set</sub></sup> [σ(x) − σ<sub>after</sub>(x)] dx = Δ<sub>set</sub>  ⇒  2 ∫<sub>0</sub><sup>L<sub>set</sub></sup> [σ(x) − σ(L<sub>set</sub>)] dx = E<sub>p</sub> Δ<sub>set</sub>
+
+**Algorithm.** The left side, F(x), is monotonically increasing in x. It is evaluated on the
+sampled friction diagram with the trapezoidal rule; the bracketing interval is found and
+refined by bisection (80 iterations) assuming a linear diagram inside the interval. This
+works for any non-increasing diagram (exponential, kinked, multi-segment).
+
+**Closed form (linear diagram, gradient p):** L<sub>set</sub> = √(E<sub>p</sub>Δ<sub>set</sub>/p), loss at anchor = 2pL<sub>set</sub>.
+
+**Short tendon** (F(L) < E<sub>p</sub>Δ<sub>set</sub>): the whole diagram is mirrored about σ(L) and shifted
+down uniformly by c = [E<sub>p</sub>Δ<sub>set</sub> − F(L)]/L. For a linear diagram this gives
+σ<sub>A</sub> = σ<sub>0</sub> − (E<sub>p</sub>Δ<sub>set</sub>/L + pL) (V12).
+
+**Important consequence.** When L<sub>set</sub> is shorter than the tendon, the highest stress after
+seating is at x = L<sub>set</sub>, not at the anchor. The EC2 σ<sub>pm0</sub> check is therefore made at
+the maximum along the tendon.
+
+**Stressing from both ends.** Friction + anchor set is computed from each end; the final
+diagram is the envelope (maximum) of the two. Elongations are integrated on each side of the
+point where the two friction diagrams cross.
+
+## 4. Elongation (V03)
+
+  Δ = (1/E<sub>p</sub>) ∫ σ<sub>friction</sub>(x) dx  (before seating, over the length stressed from that end)
+
+Site records are compared with this value (ACI 318-19 26.10.2: investigate differences above 7 %).
+
+## 5. Elastic shortening (V07)
+
+  Δσ<sub>ES</sub> = (N − 1)/(2N) · (E<sub>p</sub>/E<sub>ci</sub>) · σ<sub>c</sub>
+
+N = `groups`. σ<sub>c</sub> is the concrete compressive stress at the tendon level under prestress
+(after anchor set) and self weight, **averaged along the member**:
+σ<sub>c</sub>(x) = P(x)/A − M(x)·e(x)/I with M = M<sub>1</sub> + M<sub>2</sub> + M<sub>sw</sub> (sagging +, e below centroid +).
+The resulting uniform loss gives σ<sub>transfer</sub>(x).
+
+## 6. Long-term losses (V06)
+
+* **Lump sum:** Δσ<sub>LT</sub> = `loss`, uniform along the tendon.
+* **EC2 Eq. 5.46:**
+
+  Δσ<sub>p,c+s+r</sub> = [ε<sub>cs</sub>E<sub>p</sub> + 0.8Δσ<sub>pr</sub> + (E<sub>p</sub>/E<sub>cm</sub>)φσ<sub>c,QP</sub>] / [1 + (E<sub>p</sub>/E<sub>cm</sub>)(A<sub>p</sub>/A<sub>c</sub>)(1 + A<sub>c</sub>z<sub>cp</sub>²/I<sub>c</sub>)(1 + 0.8φ)]
+
+  with σ<sub>c,QP</sub> the average concrete stress at the tendon under prestress at transfer + self
+  weight + SDL + ψ<sub>2</sub>·live (all spans loaded), z<sub>cp</sub> the root-mean-square eccentricity and
+  Δσ<sub>pr</sub> from EC2 Eq. 3.29 (Class 2) at the average transfer stress:
+
+  Δσ<sub>pr</sub>/σ<sub>pi</sub> = 0.66 ρ<sub>1000</sub> e<sup>9.1μ</sup> (t/1000)<sup>0.75(1−μ)</sup> × 10<sup>−5</sup>, μ = σ<sub>pi</sub>/f<sub>pk</sub>
+
+  Note: this equation gives 0.96 % (not ρ<sub>1000</sub> = 2.5 %) at μ = 0.70 and t = 1000 h. The program
+  follows the published equation (V06).
+
+## 7. Equivalent (balancing) loads
+
+A tendon with force P and curvature y'' exerts a distributed transverse load on the concrete
+
+  w<sub>up</sub> = P · y''  (upward when the tendon is concave up)
+
+For a simple parabola with sag a over a span L: y'' = 8a/L², so **w = 8Pa/L²** (V09). At a kink the
+tendon exerts a concentrated force P·Δ(slope); at an anchorage it exerts P along the tendon
+tangent (vertical component P·slope) and, with eccentricity e, an end couple P·e.
+
+The report uses the **effective** force P<sub>eff</sub> averaged over each segment. The per-span
+balanced load is the length-weighted w<sub>up</sub> of the two concave-up parabolas meeting at the low
+point.
+
+## 8. Primary and secondary moments (V09, V10, V11, V13)
+
+* **Primary moment** M<sub>1</sub>(x) = −P(x)·e(x): the moment of the tendon force about the centroid.
+* In a statically determinate member the total prestress moment equals M<sub>1</sub>. In a
+  continuous member the supports restrain the deformation the prestress tries to impose and
+  develop reactions; their moment is the **secondary (hyperstatic) moment M<sub>2</sub>**, linear
+  between supports.
+
+**Imposed-curvature method (used by ptconcrete).** The member is modelled with Euler-Bernoulli
+beam elements (2 DOF per node, `elements_per_span` per span). Prestress is applied as a
+stress-free imposed curvature κ<sub>0</sub> = M<sub>1</sub>/EI per element. The element load vector is
+f = EI·κ<sub>0</sub>·[0, −1, 0, +1] and the element moment is M = EI(κ − κ<sub>0</sub>), which is exactly M<sub>2</sub>
+(zero in a determinate beam). Total prestress moment = M<sub>1</sub> + M<sub>2</sub>.
+
+This is mathematically equivalent to applying the equivalent loads of section 7 but avoids
+numerical differentiation of the profile and automatically includes kinks, end couples and
+the variation of P(x). Case V13 confirms the equivalence numerically (two independent routes).
+
+**Classical results reproduced:** two equal spans with a straight tendon at constant e:
+M<sub>2</sub> = 1.5Pe at the middle support (V10); two equal spans with a parabolic tendon at the centroid
+over all supports: M<sub>2</sub> = Pa at the middle support, although M<sub>1</sub> = 0 there (V11).
+
+**Rotational springs** at supports (column stiffness) are added to the rotational DOF; they
+attract part of M<sub>2</sub> into the columns and cause moment jumps at the support.
+
+## 9. Moments from external loads
+
+Self weight (A·γ), superimposed dead and live loads are applied as uniform loads per element.
+The **live-load pattern envelope** is obtained by influence superposition: the live load is
+applied to each span alone; at every station the maximum moment is the sum of the positive
+contributions and the minimum the sum of the negative ones. This equals the envelope of all
+2<sup>n</sup> span-loading combinations.
+
+## 10. Fibre stresses
+
+With P compression positive, M sagging positive and stresses tension positive:
+
+  σ<sub>top</sub> = −P/A − M·y<sub>t</sub>/I    σ<sub>bot</sub> = −P/A + M·y<sub>b</sub>/I
+
+| State | P | M |
+|---|---|---|
+| Transfer | P<sub>transfer</sub> | M<sub>1</sub> + M<sub>2</sub> + M<sub>sw</sub> |
+| Service (total) | P<sub>eff</sub> | M<sub>1</sub> + M<sub>2</sub> + M<sub>sw</sub> + M<sub>SDL</sub> + live envelope (max and min) |
+| Sustained | P<sub>eff</sub> | M<sub>1</sub> + M<sub>2</sub> + M<sub>sw</sub> + M<sub>SDL</sub> + ψ<sub>2</sub>·live envelope |
+
+Gross uncracked section properties are used; for two-way slabs the stresses are averages over
+the design strip width.
+
+## 11. Ultimate demand
+
+  M<sub>u</sub> = γ<sub>D</sub>(M<sub>sw</sub> + M<sub>SDL</sub>) + γ<sub>L</sub>·M<sub>live,env</sub> + 1.0·M<sub>2</sub>
+
+ACI 318-19: γ<sub>D</sub> = 1.2, γ<sub>L</sub> = 1.6. EN 1990 Eq. 6.10: γ<sub>G</sub> = 1.35, γ<sub>Q</sub> = 1.5. The secondary
+moment enters with a factor of 1.0 in both codes. The primary moment is not part of the demand;
+it is accounted for in the section capacity (tendon force at ultimate). The capacity check is on
+the roadmap; the f<sub>ps</sub> functions (ACI 20.3.2.3.1 bonded, 20.3.2.4.1 unbonded) are already
+implemented and verified against hand calculations (V05).
+
+## 12. Numerical accuracy
+
+* Moments from uniform loads and imposed curvature are exact at the nodes for prismatic
+  Euler-Bernoulli elements (the exact solutions are polynomials within the element space).
+  V09-V11 reproduce closed forms to better than 0.01 kN·m.
+* The imposed curvature is evaluated at element mid-points; with 120 elements per span the
+  error in M<sub>2</sub> is far below 0.1 %.
+* Anchor set: trapezoidal integration plus bisection; V12 reproduces the closed form to 1e-6.
+
+## 13. References
+
+* EN 1992-1-1:2004 Eurocode 2, Design of concrete structures - General rules (CEN).
+* ACI 318-19 Building Code Requirements for Structural Concrete (ACI).
+* ACI 423.10R-16 Guide to Estimating Prestress Loss (ACI).
+* T.Y. Lin (1963), Load-balancing method for design and analysis of prestressed concrete
+  structures, ACI Journal 60(6).
+* Concrete Society TR43 (2005/2025), Post-tensioned concrete floors - design handbook.
+* FHWA-HIF-15-016 (2016), Post-Tensioned Box Girder Design Manual.
+* Research report in this repository: `reports/Post-tensioned concrete design and verification.md`.
