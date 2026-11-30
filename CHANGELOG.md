@@ -1,9 +1,14 @@
-# ptconcrete v0.1.0 - first development preview
+# Changelog
+
+One section per released version (`## vX.Y.Z`). The section of the version in
+`pyproject.toml` becomes the GitHub release notes automatically.
+
+## v0.1.0 - 2026-11-30 - first development preview
 
 Post-tensioned concrete design toolkit with a desktop application, a browser GUI, a command-line
 interface and a built-in verification suite.
 
-## Download
+### Download
 
 | System | File | How to start |
 |---|---|---|
@@ -13,7 +18,7 @@ interface and a built-in verification suite.
 No Python installation is needed. The program is not code-signed yet: on Windows click
 *More info* → *Run anyway* if SmartScreen appears.
 
-## Features
+### Features
 
 * Tendon profile entered with CGS heights: reversed parabolas, simple parabolas at anchorages,
   **flat top over the support width**; longitudinal-section drawing with live preview
@@ -27,7 +32,7 @@ No Python installation is needed. The program is not code-signed yet: on Windows
 * Verification suite: 15 cases (closed-form solutions, independent hand calculations, internal
   consistency checks), all passing
 
-## Limitations of this preview
+### Limitations of this preview
 
 * **All code values are flagged "unverified"** - they have not yet been checked against the
   licensed code texts (see the Code value register in the user manual).
