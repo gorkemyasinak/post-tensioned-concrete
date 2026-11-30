@@ -3,6 +3,32 @@
 One section per released version (`## vX.Y.Z`). The section of the version in
 `pyproject.toml` becomes the GitHub release notes automatically.
 
+## v0.1.1 - 2026-11-30 - desktop start-up fix
+
+### Fixed
+
+* **Windows desktop application did not start** after being downloaded as a zip
+  ("Failed to resolve Python.Runtime.Loader.Initialize ... Python.Runtime.dll"). Windows marks
+  files extracted from a downloaded zip as blocked, and the .NET component of the program window
+  refuses to load blocked libraries. The program now removes this mark from its own libraries at
+  start-up (the same as *Properties → Unblock*).
+* If the program window still cannot be opened, ptconcrete now opens in the web browser with a
+  small control window instead of showing a crash dialog.
+
+### Added
+
+* `ptconcrete.exe --self-test` checks an installation without opening a window; the CI build
+  runs it on Windows (with files marked as downloaded) and on macOS.
+
+### Download
+
+| System | File | How to start |
+|---|---|---|
+| Windows 10/11 | `ptconcrete-windows.zip` | unzip, open the `ptconcrete` folder, double-click `ptconcrete.exe` |
+| macOS | `ptconcrete-macos.zip` | unzip, right-click `ptconcrete.app` → *Open* (first time) |
+
+Calculation results are unchanged from v0.1.0. All code values remain flagged "unverified".
+
 ## v0.1.0 - 2026-11-30 - first development preview
 
 Post-tensioned concrete design toolkit with a desktop application, a browser GUI, a command-line

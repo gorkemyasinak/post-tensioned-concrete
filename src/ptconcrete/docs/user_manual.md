@@ -1,6 +1,6 @@
 # ptconcrete - User manual
 
-**Version 0.1 (development preview).** ptconcrete analyses post-tensioned (PT) concrete members
+**Version 0.1.1 (development preview).** ptconcrete analyses post-tensioned (PT) concrete members
 along their length: it builds the tendon profile from CGS heights, computes prestress losses,
 primary and secondary (hyperstatic) moments, equivalent (balancing) loads, fibre stresses, and
 checks them against ACI 318-19 or EN 1992-1-1:2004 limits. Every result is shown in a
@@ -53,6 +53,11 @@ A stand-alone program that needs **no Python installation**. It opens the same i
    **macOS:** double-click `ptconcrete.app` (first time: right-click → *Open*).
 3. The program is not code-signed yet, so Windows SmartScreen may show "Windows protected your
    PC": click *More info* → *Run anyway*. macOS Gatekeeper behaves similarly.
+
+If the program window cannot be opened on your computer, ptconcrete opens in your web browser
+instead and shows a small control window (close it to stop the program); technical details are
+written to `ptconcrete_desktop.log` in your temporary folder (`%TEMP%` on Windows).
+`ptconcrete.exe --self-test` checks the installation and writes the result to the same file.
 
 In the desktop application *Save TOML* and *Download report* open a native "Save as" dialog,
 and *Open report in new tab* opens the report in your default browser. On Windows the window

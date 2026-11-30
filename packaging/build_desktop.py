@@ -26,6 +26,7 @@ def main() -> int:
     system = {"Windows": "windows", "Darwin": "macos"}.get(platform.system(), "linux")
     cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--name", "ptconcrete",
            "--collect-data", "ptconcrete", "--collect-submodules", "ptconcrete",
+           "--hidden-import", "tkinter",
            "--distpath", str(ROOT / "dist"), "--workpath", str(ROOT / "build"),
            "--specpath", str(ROOT / "build")]
     if "--console" not in sys.argv:

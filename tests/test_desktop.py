@@ -22,3 +22,27 @@ def test_make_server_picks_free_port():
         assert httpd.server_address[0] == "127.0.0.1" and httpd.server_address[1] > 0
     finally:
         httpd.server_close()
+
+
+def test_self_test_passes_from_source():
+    assert desktop.self_test() == 0
+    with open(desktop.LOG_PATH, encoding="utf-8") as fh:
+        assert "SELF-TEST PASSED" in fh.read()
+
+
+def test_unblock_is_a_no_op_outside_a_packaged_windows_build():
+    assert desktop.unblock_bundle() == 0
+
+
+def test_native_window_failure_falls_back_to_browser(monkeypatch):
+    """A failing native window must not crash: the browser fallback is used instead."""
+    import sys
+    import types
+
+    calls = []
+    fake = types.SimpleNamespace(create_window=lambda *a, **k: object(),
+                                 start=lambda: (_ for _ in ()).throw(RuntimeError("Failed to resolve Python.Runtime")))
+    monkeypatch.setitem(sys.modules, "webview", fake)
+    monkeypatch.setattr(desktop, "_control_window", lambda url, reason: calls.append((url, reason)))
+    assert desktop.main([]) == 0
+    assert len(calls) == 1 and calls[0][0].startswith("http://127.0.0.1:")
