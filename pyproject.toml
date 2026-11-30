@@ -12,9 +12,13 @@ dependencies = ["numpy>=2.0", "markdown>=3.4"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
+desktop = ["pywebview>=5"]
 
 [project.scripts]
 ptconcrete = "ptconcrete.cli:main"
+
+[project.gui-scripts]
+ptconcrete-desktop = "ptconcrete.desktop:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

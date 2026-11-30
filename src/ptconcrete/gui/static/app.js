@@ -355,7 +355,17 @@ async function run() {
   }
 }
 
-function download(text, name, type) {
+// In the desktop application (pywebview) files are saved through a native "Save as" dialog
+// and reports are opened in the system browser; in a normal browser blob URLs are used.
+const desktopApi = () => (window.pywebview && window.pywebview.api) || null;
+
+async function download(text, name, type) {
+  const d = desktopApi();
+  if (d) {
+    const path = await d.save_file(name, text);
+    if (path) message("Saved to " + esc(path), "warn");
+    return;
+  }
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([text], {type}));
   a.download = name; a.click();
@@ -393,7 +403,10 @@ async function init() {
   });
   $("#btn-run").addEventListener("click", run);
   $("#btn-open").addEventListener("click", () => {
-    if (lastReport) window.open(URL.createObjectURL(new Blob([lastReport.html], {type: "text/html"})), "_blank");
+    if (!lastReport) return;
+    const d = desktopApi();
+    if (d) d.open_in_browser(lastReport.html);
+    else window.open(URL.createObjectURL(new Blob([lastReport.html], {type: "text/html"})), "_blank");
   });
   $("#btn-dl").addEventListener("click", () => { if (lastReport) download(lastReport.html, slug() + ".html", "text/html"); });
   $("#btn-theme").addEventListener("click", () => {

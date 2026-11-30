@@ -172,8 +172,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": f"{type(exc).__name__}: {exc}"})
 
 
+def make_server(port: int = 8765) -> ThreadingHTTPServer:
+    """Create the HTTP server bound to 127.0.0.1 (port 0 = any free port)."""
+    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+
+
 def serve(port: int = 8765, open_browser: bool = True) -> None:
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    httpd = make_server(port)
     url = f"http://127.0.0.1:{httpd.server_address[1]}/"
     print(f"ptconcrete GUI running at {url}  (Ctrl+C to stop)")
     if open_browser:

@@ -40,7 +40,28 @@ ptconcrete verify                      # run the built-in verification suite
 
 Open `slab.html` in any browser. No internet connection is needed.
 
-### Installing on your computer (no command line needed)
+### Desktop application (recommended)
+
+A stand-alone program that needs **no Python installation**. It opens the same interface as
+`ptconcrete gui` in its own window and runs the same calculation engine.
+
+1. Download `ptconcrete-Windows` (or `ptconcrete-macOS`) from the latest successful run of the
+   *test-and-build-desktop* workflow on GitHub (*Actions* tab → run → *Artifacts*), or from a
+   release, and unzip it.
+2. **Windows:** open the `ptconcrete` folder and double-click `ptconcrete.exe`
+   (tip: right-click → *Send to* → *Desktop (create shortcut)*).
+   **macOS:** double-click `ptconcrete.app` (first time: right-click → *Open*).
+3. The program is not code-signed yet, so Windows SmartScreen may show "Windows protected your
+   PC": click *More info* → *Run anyway*. macOS Gatekeeper behaves similarly.
+
+In the desktop application *Save TOML* and *Download report* open a native "Save as" dialog,
+and *Open report in new tab* opens the report in your default browser. On Windows the window
+uses Microsoft Edge WebView2, which is part of Windows 10 and 11.
+
+To build it yourself: `pip install ".[desktop]" pyinstaller` and `python packaging/build_desktop.py`
+on the target operating system (`ptconcrete-desktop` starts it without packaging).
+
+### Running from the source code (Python installed)
 
 1. Install **Python 3.11 or newer** from <https://www.python.org/downloads/>.
    On Windows tick **"Add python.exe to PATH"** in the installer.
