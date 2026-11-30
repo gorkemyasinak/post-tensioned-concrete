@@ -7,7 +7,7 @@ suite use.
 
 API (all POST bodies and responses are JSON):
 
-    GET  /                       the application
+    GET  /                       the application (/?desktop=1 inside the desktop window)
     GET  /static/<file>          app.js, app.css
     GET  /api/examples           {"examples": [names]}
     GET  /api/example?name=N     {"model": {...}}
@@ -26,15 +26,14 @@ import html
 import json
 import threading
 import webbrowser
-from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from urllib.parse import parse_qs, urlparse
 
 from .. import __version__, examples, tomlio
 from ..analysis.run import analyse
-from ..geometry import SpanProfile, build_profile
-from ..model import _section, model_from_dict
+from ..geometry import build_profile
+from ..model import geometry_from_dict, model_from_dict
 from ..report.html import CSS as REPORT_CSS
 from ..report.html import _md_html, build_report, elevation_svg
 
@@ -43,33 +42,41 @@ STATIC = {"app.js": "text/javascript; charset=utf-8", "app.css": "text/css; char
           "index.html": "text/html; charset=utf-8"}
 
 
-@lru_cache(maxsize=1)
+_verification_lock = threading.Lock()
+_verification_results = None
+
+
 def _verification():
-    from ..verification import run_all
-    return run_all()
+    """Results of the verification suite (part of every report). Computed once; a caller that
+    arrives while it is being computed waits for that run instead of starting another one."""
+    global _verification_results
+    with _verification_lock:
+        if _verification_results is None:
+            from ..verification import run_all
+            _verification_results = run_all()
+    return _verification_results
 
 
 # ----------------------------------------------------------------------------- API functions
 def api_preview(model: dict) -> dict:
     """Tendon profile drawing and geometry data, without running the analysis."""
-    sec = _section(model["section"])
-    props = sec.props()
-    spans = [SpanProfile(length=float(s["length"]), cgs_left=float(s["cgs_left"]),
-                         cgs_low=float(s["cgs_low"]), cgs_right=float(s["cgs_right"]),
-                         low_at=float(s.get("low_at", 0.5)), infl_left=float(s.get("infl_left", 0.1)),
-                         infl_right=float(s.get("infl_right", 0.1))) for s in model["spans"]]
+    layout, spans, _refs = geometry_from_dict(model)
+    props, sec = layout.props[0], layout.sections[0]
     widths = model.get("supports", {}).get("width")
     prof = build_profile(spans, widths)
     warnings = []
     for i, s in enumerate(spans):
+        so, h = layout.soffit[i] * 1000, layout.props[i].h * 1000
         for name, v in (("left", s.cgs_left), ("low", s.cgs_low), ("right", s.cgs_right)):
-            if not 0 < v < props.h * 1000:
-                warnings.append(f"Span {i + 1}: CGS {name} = {v:.0f} mm lies outside the section depth "
-                                f"(0-{props.h * 1000:.0f} mm).")
+            if not 0 < v - so < h:
+                warnings.append(f"Span {i + 1}: CGS {name} = {v - so:.0f} mm above its soffit lies outside the "
+                                f"section depth (0-{h:.0f} mm).")
     info = {"length": prof.length, "total_angle": prof.total_angle, "yb_mm": props.yb * 1000,
             "h_mm": props.h * 1000, "segments": len(prof.segments), "faces": len(prof.faces),
-            "warnings": warnings}
-    return {"svg": elevation_svg(prof, props, sec, "preview"), "info": info}
+            "warnings": warnings, "prismatic": layout.prismatic, "align": layout.align,
+            "depths_mm": [p.h * 1000 for p in layout.props],
+            "steps_mm": [[k + 1, d * 1000] for k, d in layout.steps()]}
+    return {"svg": elevation_svg(prof, props, sec, "preview", layout=layout), "info": info}
 
 
 def api_run(model: dict) -> dict:
@@ -173,8 +180,14 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def make_server(port: int = 8765) -> ThreadingHTTPServer:
-    """Create the HTTP server bound to 127.0.0.1 (port 0 = any free port)."""
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    """Create the HTTP server bound to 127.0.0.1 (port 0 = any free port).
+
+    The verification suite, whose results are part of every report, is run once in the
+    background so the first "Run analysis" does not have to wait for it.
+    """
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    threading.Thread(target=_verification, daemon=True).start()
+    return httpd
 
 
 def serve(port: int = 8765, open_browser: bool = True) -> None:

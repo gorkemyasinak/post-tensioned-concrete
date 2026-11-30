@@ -1,18 +1,39 @@
-/* ptconcrete GUI - vanilla JavaScript, no external dependencies.
+/* ptconcrete user interface - vanilla JavaScript, no external dependencies.
  *
- * The page keeps the model in a UI-friendly form (`ui`): support CGS heights live in the
- * supports table (one value per support) so adjacent spans can never disagree. uiToModel()
- * converts it to the same dictionary the TOML file uses; all calculations are done by the
- * Python engine through the local API (see gui/server.py).
+ * The same page runs in the desktop application (native window, pywebview) and in a browser
+ * (`ptconcrete gui`). The page keeps the model in a UI-friendly form (`ui`): support CGS
+ * heights live in the supports table (one value per support) so adjacent spans can never
+ * disagree. uiToModel() converts it to the same dictionary the TOML file uses; all
+ * calculations are done by the Python engine through the local API (see gui/server.py).
+ *
+ * Desktop application: the page is opened as /?desktop=1 and talks to desktop.py through
+ * window.pywebview.api (native file dialogs, settings file, title bar). Every user action is
+ * a named command (cmd) so toolbar buttons, keyboard shortcuts and the native menu bar all
+ * run the same code.
  */
 (function () {
 "use strict";
 
 const FT = 0.3048;
 const $ = (s) => document.querySelector(s);
-let ui = null;
-let lastReport = null;
-let previewTimer = null;
+const DESKTOP = new URLSearchParams(location.search).has("desktop");
+const PANE_DEFAULT = 440;
+
+let desk = null;                 // pywebview bridge (desktop application only)
+let ui = null;                   // the model being edited
+let doc = {path: null, name: null, dirty: false};
+let lastReport = null;           // {html, summary, title, time}
+let reportStale = false;         // the model changed after lastReport was computed
+let editSeq = 0;                 // counts user edits (to detect edits made while an analysis runs)
+let running = false;
+let theme = null;                // "light", "dark" or null = follow the system
+let recent = [];
+let exampleNames = [];
+let appVersion = "";
+let logPath = "";
+let previewTimer = null, sessionTimer = null, statusTimer = null, previewSeq = 0;
+let modalClose = null;           // closes the open dialog (null = no dialog)
+let lastTitle = null;
 
 // ------------------------------------------------------------------ field definitions
 // Every field carries its help text: this is the in-program documentation of the input.
@@ -27,11 +48,17 @@ const GROUPS = [
  {title: "Section", note: "Constant gross section along the member. For a slab design strip, b is the strip width.", fields: [
   {p: "section.type", label: "Section type", type: "select", options: [["rectangle", "Rectangle"], ["T", "T-section (flange on top)"]],
    help: "Rectangle for slabs and rectangular beams; T-section for band beams and slab-beam systems."},
-  {p: "section.b", label: "Width b", unit: "mm", show: u => u.section.type === "rectangle", help: "Section width. For a slab strip: the design strip width."},
-  {p: "section.h", label: "Depth h", unit: "mm", help: "Total depth of the section."},
-  {p: "section.bf", label: "Flange width bf", unit: "mm", show: u => u.section.type === "T", help: "Effective flange width."},
-  {p: "section.hf", label: "Flange thickness hf", unit: "mm", show: u => u.section.type === "T", help: "Flange (slab) thickness."},
-  {p: "section.bw", label: "Web width bw", unit: "mm", show: u => u.section.type === "T", help: "Web width below the flange."},
+  {p: "section.per_span", label: "Different section per span", type: "checkbox",
+   help: "Tick if consecutive spans have different dimensions (for example beams of different depth). The dimensions are then entered per span in the table below. Stiffness, self weight, eccentricity and stresses use the section of each span; at a change of section the shift of the centroid is taken into account."},
+  {p: "section.b", label: "Width b", unit: "mm", show: u => u.section.type === "rectangle" && !u.section.per_span, help: "Section width. For a slab strip: the design strip width."},
+  {p: "section.h", label: "Depth h", unit: "mm", show: u => !u.section.per_span, help: "Total depth of the section."},
+  {p: "section.bf", label: "Flange width bf", unit: "mm", show: u => u.section.type === "T" && !u.section.per_span, help: "Effective flange width."},
+  {p: "section.hf", label: "Flange thickness hf", unit: "mm", show: u => u.section.type === "T" && !u.section.per_span, help: "Flange (slab) thickness."},
+  {p: "section.bw", label: "Web width bw", unit: "mm", show: u => u.section.type === "T" && !u.section.per_span, help: "Web width below the flange."},
+  {p: "section.align", label: "Sections aligned at", type: "select", options: [["top", "Top (tops flush)"], ["bottom", "Bottom (soffits flush)"]],
+   show: u => u.section.per_span, help: "How spans of different depth sit against each other. Top: the top surface is continuous and a deeper span hangs lower (usual for floors). Bottom: the soffits are level."},
+  {p: "section.cgs_from", label: "CGS measured from", type: "select", options: [["bottom", "Soffit of the span"], ["top", "Top of the span"]],
+   help: "Reference of the tendon heights (CGS): above the soffit or below the top of the span they belong to. At a support where the depth changes the height is measured from the face that is flush - see the supports table."},
  ]},
  {title: "Concrete", fields: [
   {p: "concrete.fc", label: "Strength fc", unit: "MPa", help: "28-day strength: EC2 characteristic cylinder strength fck, ACI f'c."},
@@ -51,6 +78,8 @@ const GROUPS = [
   {p: "stressing.sigma_jack", label: "Jacking stress", unit: "×fpk / MPa", help: "Values ≤ 1.0 are a ratio of fpk (e.g. 0.80); larger values are a stress in MPa."},
   {p: "stressing.anchor_set", label: "Anchor set (wedge draw-in)", unit: "mm", help: "Typically 6 mm; take from the PT system data."},
   {p: "stressing.groups", label: "Stressing groups", unit: "-", step: 1, help: "Number of tendons/groups stressed one after another; elastic shortening factor (N−1)/2N. 1 = simultaneous."},
+  {p: "stressing.end_zone", label: "End zone (simply supported)", unit: "m", show: u => u.project.code === "ACI318-19" && u.spans.length === 1,
+   help: "ACI 318-19 allows higher stresses at transfer at the ends of simply supported members (0.70 f'ci compression, 0.50·sqrt(f'ci) tension). The code does not say how long an end is: enter the length from each end where these limits may be used. 0 = general limits everywhere."},
  ]},
  {title: "Friction", note: "Enter μ and the wobble value in the convention of their source - the program never converts silently.", fields: [
   {p: "friction.convention", label: "Convention", type: "select", options: [["EC2", "EC2: P·e^(−μ(θ + k·x))"], ["ACI", "ACI/AASHTO: P·e^(−(μα + K·x))"]],
@@ -89,10 +118,11 @@ const HELP_SPANS = "Span length centre to centre of supports. CGS low = lowest t
 function modelToUi(d) {
   const u = JSON.parse(JSON.stringify(d));
   u.project = Object.assign({title: "Untitled", code: "ACI318-19", member: "two-way slab"}, u.project || {});
-  u.section = Object.assign({type: "rectangle", b: 1000, h: 250, bf: 2000, hf: 200, bw: 400}, u.section || {});
+  u.section = Object.assign({type: "rectangle", b: 1000, h: 250, bf: 2000, hf: 200, bw: 400, align: "top", cgs_from: "bottom"}, u.section || {});
   if (u.section.type && u.section.type.toLowerCase().startsWith("t")) u.section.type = "T";
+  u.section.per_span = (d.spans || []).some(s => DIMS.some(k => s[k] !== undefined));
   u.concrete = Object.assign({fc: 35, fci: 25, density: 25}, u.concrete || {});
-  u.stressing = Object.assign({end: "left", sigma_jack: 0.8, anchor_set: 6, groups: 1}, u.stressing || {});
+  u.stressing = Object.assign({end: "left", sigma_jack: 0.8, anchor_set: 6, groups: 1, end_zone: 0}, u.stressing || {});
   const fr = u.friction || {};
   if (fr.K_per_ft !== undefined) u.friction = {convention: "ACI", mu: fr.mu, wobble: +(fr.K_per_ft / FT).toFixed(6)};
   else u.friction = Object.assign({convention: "EC2", mu: 0.19, wobble: 0.0075}, fr);
@@ -100,33 +130,94 @@ function modelToUi(d) {
   u.loads = Object.assign({superimposed_dead: 0, live: 0, load_unit: "kN/m2", psi2: 0.3, live_pattern: true}, u.loads || {});
   const sp = d.spans || [];
   const sup = d.supports || {};
+  const g = u.section.cgs_from;
+  // the interface keeps one reference for the low points: convert spans that use the other one
+  u.spans = sp.map(s => {
+    const sec = {};
+    DIMS.forEach(k => { sec[k] = s[k] ?? u.section[k]; });
+    const low = (s.cgs_from && s.cgs_from !== g) ? +sec.h - s.cgs_low : s.cgs_low;
+    return {length: s.length, cgs_low: low, low_at: s.low_at ?? 0.5,
+            infl_left: s.infl_left ?? 0.1, infl_right: s.infl_right ?? 0.1, sec};
+  });
   u.sup = [];
   for (let i = 0; i <= sp.length; i++) {
-    u.sup.push({cgs: i === 0 ? sp[0].cgs_left : sp[i - 1].cgs_right,
+    const left = i > 0;                               // take the value given by the span on the left, if any
+    const s = left ? sp[i - 1] : sp[0];
+    const given = (left ? s.cgs_right_from : s.cgs_left_from) || s.cgs_from || g;
+    u.sup.push({cgs: left ? s.cgs_right : s.cgs_left, from: given,
                 width: sup.width ? sup.width[i] : 0, rot: sup.rot_stiffness ? sup.rot_stiffness[i] : 0});
   }
-  u.spans = sp.map(s => ({length: s.length, cgs_low: s.cgs_low, low_at: s.low_at ?? 0.5,
-                          infl_left: s.infl_left ?? 0.1, infl_right: s.infl_right ?? 0.1}));
+  u.sup.forEach((s, i) => { if (s.from === autoRef(u, i)) s.from = ""; });   // "" = follow the default
   delete u.supports;
   return u;
 }
 
 function uiToModel(u) {
-  const sec = u.section.type === "T"
-    ? {type: "T", bf: u.section.bf, hf: u.section.hf, bw: u.section.bw, h: u.section.h}
-    : {type: "rectangle", b: u.section.b, h: u.section.h};
+  const ps = !!u.section.per_span;
+  const keys = u.section.type === "T" ? ["bf", "hf", "bw", "h"] : ["b", "h"];
+  const base = ps ? u.spans[0].sec : u.section;       // the member section; spans list what differs from it
+  const sec = {type: u.section.type === "T" ? "T" : "rectangle"};
+  keys.forEach(k => { sec[k] = base[k]; });
+  if (ps) sec.align = u.section.align || "top";
+  const g = u.section.cgs_from === "top" ? "top" : "bottom";
+  if (g === "top") sec.cgs_from = "top";
   const lt = u.long_term.method === "ec2"
     ? {method: "ec2", phi: u.long_term.phi, eps_cs: u.long_term.eps_cs, rho1000: u.long_term.rho1000, relax_class: +u.long_term.relax_class}
     : (u.long_term.method === "none" ? {method: "none"} : {method: "lump_sum", loss: u.long_term.loss});
   const m = {project: {...u.project}, section: sec, concrete: {...u.concrete}, strand: {...u.strand},
-             stressing: {...u.stressing}, friction: {...u.friction}, long_term: lt, loads: {...u.loads}};
+             stressing: {...u.stressing, end_zone: +u.stressing.end_zone || 0}, friction: {...u.friction}, long_term: lt, loads: {...u.loads}};
+  if (!m.stressing.end_zone) delete m.stressing.end_zone;
   const sup = {};
   if (u.sup.some(s => +s.width > 0)) sup.width = u.sup.map(s => +s.width || 0);
   if (u.sup.some(s => +s.rot > 0)) sup.rot_stiffness = u.sup.map(s => +s.rot || 0);
   if (Object.keys(sup).length) m.supports = sup;
-  m.spans = u.spans.map((s, i) => ({length: s.length, cgs_left: u.sup[i].cgs, cgs_low: s.cgs_low,
-    cgs_right: u.sup[i + 1].cgs, low_at: s.low_at, infl_left: s.infl_left, infl_right: s.infl_right}));
+  m.spans = u.spans.map((s, i) => {
+    const o = {length: s.length, cgs_left: u.sup[i].cgs, cgs_low: s.cgs_low,
+               cgs_right: u.sup[i + 1].cgs, low_at: s.low_at, infl_left: s.infl_left, infl_right: s.infl_right};
+    if (ps) keys.forEach(k => { if (+s.sec[k] !== +base[k]) o[k] = s.sec[k]; });
+    const rl = supRef(u, i), rr = supRef(u, i + 1);
+    if (rl !== g) o.cgs_left_from = rl;
+    if (rr !== g) o.cgs_right_from = rr;
+    return o;
+  });
   return m;
+}
+
+// ---- sections per span and the reference of the support CGS
+const DIMS = ["b", "h", "bf", "hf", "bw"];
+
+// the depth changes at support i (between span i-1 and span i)
+function stepped(u, i) {
+  if (!u.section.per_span || i <= 0 || i >= u.spans.length) return false;
+  return +u.spans[i - 1].sec.h !== +u.spans[i].sec.h;
+}
+
+// default reference of the CGS at support i: the face that is flush where the depth changes
+function autoRef(u, i) {
+  if (stepped(u, i)) return u.section.align === "bottom" ? "bottom" : "top";
+  return u.section.cgs_from === "top" ? "top" : "bottom";
+}
+
+function supRef(u, i) { return u.sup[i].from || autoRef(u, i); }
+
+const spanDepth = (u, s) => +(u.section.per_span && s.sec ? s.sec.h : u.section.h);
+
+// Run an edit that can change where support heights are measured from (a new depth, the alignment,
+// the reference itself) and convert the heights concerned, so that the tendon stays where it is:
+// height below the top = depth of the span - height above its soffit.
+function keepSupports(u, fn) {
+  const before = u.sup.map((s, i) => ({ref: supRef(u, i), h: spanDepth(u, u.spans[Math.max(i - 1, 0)])}));
+  fn();
+  u.sup.forEach((s, i) => {
+    if (supRef(u, i) !== before[i].ref && isFinite(before[i].h) && isFinite(+s.cgs)) s.cgs = +(before[i].h - s.cgs).toFixed(3);
+  });
+}
+
+function ensureSpanSections(u) {
+  u.spans.forEach(s => {
+    if (!s.sec) s.sec = {};
+    DIMS.forEach(k => { if (s.sec[k] === undefined || s.sec[k] === null) s.sec[k] = u.section[k]; });
+  });
 }
 
 const TEMPLATE = {
@@ -143,15 +234,55 @@ const get = (o, p) => p.split(".").reduce((a, k) => (a == null ? a : a[k]), o);
 function set(o, p, v) { const ks = p.split("."); let a = o; ks.slice(0, -1).forEach(k => { a = a[k] = a[k] || {}; }); a[ks.at(-1)] = v; }
 const val = (x, u) => (typeof x === "function" ? x(u) : x);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const baseName = (p) => String(p).split(/[\\/]/).pop();
+const slug = () => (ui.project.title || "model").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "model";
 
+function engine(ok) {
+  const e = $("#st-engine");
+  e.textContent = ok ? "engine ready" : "engine not responding";
+  e.classList.toggle("down", !ok);
+}
+
+// Local engine (HTTP on 127.0.0.1).
 async function api(path, body) {
-  const r = await fetch(path, body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {});
-  const j = await r.json();
+  let r;
+  try {
+    r = await fetch(path, body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {});
+  } catch (e) {
+    engine(false);
+    throw new Error("The ptconcrete engine does not respond. Close the program and start it again.");
+  }
+  engine(true);
+  let j;
+  try { j = await r.json(); } catch (e) { throw new Error("Unexpected answer from the engine (" + r.status + ")"); }
   if (!r.ok || j.error) throw new Error(j.error || r.statusText);
   return j;
 }
 
-function save() { try { localStorage.setItem("ptconcrete-ui", JSON.stringify(ui)); } catch (e) { /* storage unavailable */ } }
+// Desktop bridge (native dialogs, settings file, title bar). Errors come back as {error}.
+async function call(name, ...args) {
+  const r = await desk[name](...args);
+  if (r && r.error) throw new Error(r.error);
+  return r;
+}
+
+function bridgeReady() {
+  return new Promise(resolve => {
+    const found = () => (window.pywebview && window.pywebview.api && window.pywebview.api.get_state) ? window.pywebview.api : null;
+    if (found()) return resolve(found());
+    const t = setTimeout(() => resolve(found()), 10000);
+    window.addEventListener("pywebviewready", () => { clearTimeout(t); resolve(found()); }, {once: true});
+  });
+}
+
+function status(text, isError) {
+  const m = $("#st-msg");
+  clearTimeout(statusTimer);
+  m.textContent = text || "";
+  m.classList.toggle("err", !!isError);
+  if (text && !isError) statusTimer = setTimeout(() => { m.textContent = ""; }, 7000);
+}
 
 function message(text, kind) {
   const m = $("#msg");
@@ -159,15 +290,116 @@ function message(text, kind) {
   m.hidden = false; m.className = "msg " + (kind || "err"); m.innerHTML = text;
 }
 
-// ------------------------------------------------------------------ rendering of the input panel
+// ------------------------------------------------------------------ settings and session
+function localState() {
+  try { return JSON.parse(localStorage.getItem("ptconcrete-state")) || {}; } catch (e) { return {}; }
+}
+
+function persist(patch) {
+  if (desk) return call("save_state", patch).catch(() => {});
+  try { localStorage.setItem("ptconcrete-state", JSON.stringify(Object.assign(localState(), patch))); } catch (e) { /* storage unavailable */ }
+  return Promise.resolve();
+}
+
+// The model being edited is stored after every change, so a restart continues where the user stopped.
+function saveSession(now) {
+  clearTimeout(sessionTimer);
+  const write = () => persist({session: {ui, path: doc.path, name: doc.name, dirty: doc.dirty}});
+  if (now) return write();
+  sessionTimer = setTimeout(write, 600);
+  return Promise.resolve();
+}
+
+function displayName() { return doc.name || (ui && ui.project.title) || "Untitled"; }
+
+function setDoc(patch) {
+  Object.assign(doc, patch);
+  const title = (doc.dirty ? "● " : "") + displayName() + " - ptconcrete";
+  const f = $("#st-file");
+  f.textContent = (doc.path || (doc.name ? doc.name + " (not saved to a file)" : "Unsaved model")) + (doc.dirty ? "  ● modified" : "");
+  f.title = doc.path || "";
+  if (title + doc.dirty === lastTitle) return;
+  lastTitle = title + doc.dirty;
+  document.title = title;
+  if (desk) call("set_document", title + (appVersion ? " " + appVersion : ""), doc.dirty).catch(() => {});
+}
+
+// ------------------------------------------------------------------ dialogs and pop-up menu
+function dialog({title, html, buttons}) {
+  if (modalClose) modalClose(null);
+  return new Promise(resolve => {
+    const modal = $("#modal");
+    $("#dlg-title").textContent = title;
+    $("#dlg-body").innerHTML = html;
+    const bar = $("#dlg-btns");
+    bar.innerHTML = "";
+    const cancelValue = (buttons.find(b => b.cancel) || buttons.at(-1)).value;
+    const close = (v) => { modal.hidden = true; modalClose = null; modal.onkeydown = null; modal.onmousedown = null; resolve(v === null ? cancelValue : v); };
+    for (const b of buttons) {
+      const el = document.createElement("button");
+      el.type = "button"; el.textContent = b.label;
+      if (b.primary) el.className = "primary";
+      el.addEventListener("click", () => close(b.value));
+      bar.appendChild(el);
+    }
+    modal.onkeydown = (ev) => {
+      ev.stopPropagation();
+      if (ev.key === "Escape") { ev.preventDefault(); close(null); }
+      if (ev.key === "Tab") {             // keep the focus inside the dialog
+        const els = [...bar.querySelectorAll("button")], i = els.indexOf(document.activeElement);
+        ev.preventDefault();
+        els[(i + (ev.shiftKey ? els.length - 1 : 1)) % els.length].focus();
+      }
+    };
+    modal.onmousedown = (ev) => { if (ev.target === modal) close(null); };
+    modalClose = close;
+    modal.hidden = false;
+    (bar.querySelector(".primary") || bar.lastChild).focus();
+  });
+}
+
+const errorDialog = (title, text) => dialog({title, html: `<p>${esc(text)}</p>`, buttons: [{label: "OK", value: true, primary: true}]});
+
+function closeMenu() { $("#menu").hidden = true; }
+
+function openMenu(anchor) {
+  const m = $("#menu");
+  if (!m.hidden) return closeMenu();
+  let h = "";
+  if (desk) {
+    h += `<div class="mh">Recent files</div>`;
+    h += recent.length ? recent.map((p, i) => `<button type="button" role="menuitem" data-cmd="recent:${i}">${esc(baseName(p))}<small>${esc(p)}</small></button>`).join("")
+                       : `<div class="none">No recent files yet</div>`;
+  }
+  h += `<div class="mh">Examples</div>` + exampleNames.map(n =>
+    `<button type="button" role="menuitem" data-cmd="example:${esc(n)}">${esc(n.replace(/_/g, " "))}</button>`).join("");
+  m.innerHTML = h;
+  m.hidden = false;
+  const r = anchor.getBoundingClientRect();
+  m.style.left = Math.max(6, Math.min(r.left - 60, window.innerWidth - m.offsetWidth - 6)) + "px";
+  m.style.top = (r.bottom + 4) + "px";
+  const first = m.querySelector("button");
+  if (first) first.focus();
+}
+
+// ------------------------------------------------------------------ rendering of the input pane
 function render() {
   const root = $("#inputs");
   const open = {};
   root.querySelectorAll("details.grp").forEach(d => { open[d.dataset.k] = d.open; });
+  const act = document.activeElement, focusP = act && root.contains(act) ? act.dataset.p : null;
+  const top = root.scrollTop;
   root.innerHTML = "";
-  for (const g of GROUPS) root.appendChild(groupEl(g, open[g.title]));
+  ensureSpanSections(ui);
+  for (const g of GROUPS) {
+    const el = groupEl(g, open[g.title]);
+    if (g.title === "Section" && ui.section.per_span) el.querySelector(".grpbody").appendChild(spanSectionsEl());
+    root.appendChild(el);
+  }
   root.appendChild(supportsEl(open["Supports"]));
   root.appendChild(spansEl(open["Spans"]));
+  root.scrollTop = top;
+  if (focusP) { const el = root.querySelector(`[data-p="${focusP}"]`); if (el) el.focus(); }
 }
 
 function details(key, title, isOpen, note) {
@@ -183,7 +415,8 @@ function groupEl(g, isOpen) {
   for (const f of g.fields) {
     if (f.show && !f.show(ui)) continue;
     const row = document.createElement("label");
-    row.className = "field";
+    const wide = f.type === "text" || f.type === "select";      // no unit column: more room for the value
+    row.className = "field" + (wide ? " wide" : "");
     const v = get(ui, f.p);
     let input;
     if (f.type === "select") {
@@ -197,8 +430,7 @@ function groupEl(g, isOpen) {
       input = `<input type="number" step="${f.step || "any"}" data-p="${f.p}" value="${v ?? ""}"/>`;
     }
     row.innerHTML = `<span class="lbl">${esc(val(f.label, ui))}<span class="q" title="${esc(f.help || "")}">?</span></span>` +
-      input + `<span class="unit">${esc(val(f.unit, ui) || "")}</span>`;
-    if (f.type === "text") row.style.gridTemplateColumns = "1fr 196px";
+      input + (wide ? "" : `<span class="unit">${esc(val(f.unit, ui) || "")}</span>`);
     body.appendChild(row);
   }
   body.addEventListener("change", onFieldChange);
@@ -216,27 +448,70 @@ function onFieldInput(ev) {
 function onFieldChange(ev) {
   const el = ev.target;
   if (!el.dataset.p) return;
+  if (el.tagName !== "SELECT" && el.type !== "checkbox") return;   // text and numbers are handled on input
   let v = el.type === "checkbox" ? el.checked : el.value;
-  if (el.type === "number") v = el.value === "" ? null : +el.value;
   if (el.dataset.p === "long_term.relax_class") v = +v;
-  set(ui, el.dataset.p, v);
-  changed(el.tagName === "SELECT");   // selects can change which fields are shown
+  const p = el.dataset.p;
+  keepSupports(ui, () => {
+    if (p === "section.cgs_from" && v !== ui.section.cgs_from) {      // low points follow the new reference
+      ui.spans.forEach(s => { if (isFinite(+s.cgs_low)) s.cgs_low = +(spanDepth(ui, s) - s.cgs_low).toFixed(3); });
+    }
+    set(ui, p, v);
+    if (p === "section.per_span") {
+      if (v) ui.spans.forEach(s => { s.sec = {}; DIMS.forEach(k => { s.sec[k] = ui.section[k]; }); });
+      else { DIMS.forEach(k => { ui.section[k] = ui.spans[0].sec[k]; }); ui.sup.forEach(s => { s.from = ""; }); }
+    }
+  });
+  changed(el.tagName === "SELECT" || p === "section.per_span");   // these change which fields are shown
+}
+
+// Dimensions of every span (shown in the Section group when "Different section per span" is ticked).
+function spanSectionsEl() {
+  const cols = ui.section.type === "T" ? [["bf", "bf"], ["hf", "hf"], ["bw", "bw"], ["h", "h"]] : [["b", "b"], ["h", "h"]];
+  const box = document.createElement("div");
+  box.innerHTML = `<table class="edit"><thead><tr><th>Span</th>${cols.map(c => `<th>${c[1]} [mm]</th>`).join("")}</tr></thead><tbody>` +
+    ui.spans.map((s, i) => `<tr><td class="rowh">${i + 1}</td>` + cols.map(c =>
+      `<td><input type="number" step="any" data-ssec="${i}" data-k="${c[0]}" value="${s.sec[c[0]] ?? ""}"/></td>`).join("") + "</tr>").join("") +
+    `</tbody></table>`;
+  box.addEventListener("input", ev => {
+    const el = ev.target;
+    if (el.dataset.ssec === undefined) return;
+    if (el.value === "") return;                    // wait for a number
+    keepSupports(ui, () => { ui.spans[+el.dataset.ssec].sec[el.dataset.k] = +el.value; });
+    changed(false);
+  });
+  // a new depth can change where the support heights are measured from: redraw the tables when the edit is done
+  box.addEventListener("change", ev => { if (ev.target.dataset.ssec !== undefined) render(); });
+  return box;
 }
 
 function supportsEl(isOpen) {
   const d = details("Supports", "Supports - CGS, width, restraint", isOpen,
     `Tendon height at each support and the support geometry. <span class="q" title="${esc(HELP_SUPPORTS)}">?</span>`);
-  const rows = ui.sup.map((s, i) => `<tr><td class="rowh">S${i + 1}</td>
-    <td><input type="number" step="any" data-sup="${i}" data-k="cgs" value="${s.cgs}"/></td>
+  const refCol = ui.section.per_span || ui.sup.some(s => s.from);
+  const rows = ui.sup.map((s, i) => {
+    const ref = supRef(ui, i), step = stepped(ui, i);
+    const sel = refCol ? `<td><select data-supref="${i}" title="${step ? "The depth changes at this support: measure the height from the face that is flush." : "Reference of this height"}">
+      <option value="bottom"${ref === "bottom" ? " selected" : ""}>soffit</option><option value="top"${ref === "top" ? " selected" : ""}>top</option></select></td>` : "";
+    return `<tr><td class="rowh">S${i + 1}${step ? " ⇅" : ""}</td>
+    <td><input type="number" step="any" data-sup="${i}" data-k="cgs" value="${s.cgs}"/></td>${sel}
     <td><input type="number" step="any" data-sup="${i}" data-k="width" value="${s.width}"/></td>
-    <td><input type="number" step="any" data-sup="${i}" data-k="rot" value="${s.rot}"/></td></tr>`).join("");
+    <td><input type="number" step="any" data-sup="${i}" data-k="rot" value="${s.rot}"/></td></tr>`; }).join("");
   d.querySelector(".grpbody").insertAdjacentHTML("beforeend", `<table class="edit"><thead><tr><th></th>
-    <th>CGS [mm]</th><th>Width [mm]</th><th>Rot. stiffness [kN·m/rad]</th></tr></thead><tbody>${rows}</tbody></table>`);
+    <th>CGS [mm]</th>${refCol ? "<th>from</th>" : ""}<th>Width [mm]</th><th>Rot. stiffness [kN·m/rad]</th></tr></thead><tbody>${rows}</tbody></table>` +
+    (ui.sup.some((s, i) => stepped(ui, i)) ? `<p class="grpnote">⇅ = the depth changes at this support; its CGS is measured from the ${ui.section.align === "bottom" ? "soffit" : "top"}, which is flush, unless you choose otherwise.</p>` : ""));
   d.addEventListener("input", ev => {
     const el = ev.target;
     if (el.dataset.sup === undefined) return;
     ui.sup[+el.dataset.sup][el.dataset.k] = el.value === "" ? 0 : +el.value;
     changed(false);
+  });
+  d.addEventListener("change", ev => {
+    const el = ev.target;
+    if (el.dataset.supref === undefined) return;
+    const i = +el.dataset.supref;
+    keepSupports(ui, () => { ui.sup[i].from = el.value === autoRef(ui, i) ? "" : el.value; });
+    changed(true);
   });
   return d;
 }
@@ -246,7 +521,7 @@ function spansEl(isOpen) {
     `Profile between supports (reversed parabolas). <span class="q" title="${esc(HELP_SPANS)}">?</span>`);
   const rows = ui.spans.map((s, i) => `<tr><td class="rowh">${i + 1}</td>` +
     ["length", "cgs_low", "low_at", "infl_left", "infl_right"].map(k =>
-      `<td><input type="number" step="any" data-span="${i}" data-k="${k}" value="${s[k]}"/></td>`).join("") +
+      `<td><input type="number" step="any" data-span="${i}" data-k="${k}" value="${s[k] ?? ""}"/></td>`).join("") +
     `<td>${ui.spans.length > 1 ? `<button type="button" class="rm" data-rm="${i}" title="Remove span ${i + 1}">×</button>` : ""}</td></tr>`).join("");
   d.querySelector(".grpbody").insertAdjacentHTML("beforeend", `<table class="edit"><thead><tr><th>Span</th>
     <th>L [m]</th><th>CGS low [mm]</th><th>Low at [×L]</th><th>Infl. left [×L]</th><th>Infl. right [×L]</th><th></th>
@@ -261,8 +536,8 @@ function spansEl(isOpen) {
   d.addEventListener("click", ev => {
     const el = ev.target;
     if (el.id === "add-span") {
-      ui.spans.push({...ui.spans.at(-1)});
-      ui.sup.push({...ui.sup.at(-1)});
+      ui.spans.push(clone(ui.spans.at(-1)));
+      ui.sup.push({...ui.sup.at(-1), from: ""});
       changed(true);
     } else if (el.dataset.rm !== undefined) {
       const i = +el.dataset.rm;
@@ -274,9 +549,15 @@ function spansEl(isOpen) {
   return d;
 }
 
-function changed(rerender) {
+// Called after every edit. `user` = false for programmatic refreshes (loading a model).
+function changed(rerender, user = true) {
   if (rerender) render();
-  save();
+  if (user) {
+    editSeq++;
+    if (lastReport && !reportStale) { reportStale = true; updateReportUi(); }
+    setDoc({dirty: true});
+  }
+  saveSession();
   clearTimeout(previewTimer);
   previewTimer = setTimeout(preview, 250);
 }
@@ -284,16 +565,23 @@ function changed(rerender) {
 // ------------------------------------------------------------------ preview and hover
 async function preview() {
   const box = $("#preview");
+  const seq = ++previewSeq;
   try {
     const r = await api("/api/preview", {model: uiToModel(ui)});
+    if (seq !== previewSeq) return;          // a newer preview is on its way
     box.classList.remove("stale");
     box.innerHTML = r.svg;
     attachHover(box.querySelector("figure.chart"));
     const i = r.info;
     $("#pinfo").textContent = `Length ${i.length.toFixed(2)} m · total angular deviation ${i.total_angle.toFixed(3)} rad · ` +
-      `centroid ${i.yb_mm.toFixed(0)} mm above soffit · ${i.segments} profile segments` + (i.faces ? ` · ${i.faces} support faces` : "");
+      (i.prismatic === false
+        ? `depths ${i.depths_mm.map(v => v.toFixed(0)).join(" / ")} mm, ${i.align === "bottom" ? "soffits" : "tops"} flush` +
+          (i.steps_mm.length ? ` · centroid shift ${i.steps_mm.map(s => "S" + s[0] + ": " + (s[1] > 0 ? "+" : "") + s[1].toFixed(0) + " mm").join(", ")}` : "")
+        : `centroid ${i.yb_mm.toFixed(0)} mm above soffit`) +
+      ` · ${i.segments} profile segments` + (i.faces ? ` · ${i.faces} support faces` : "");
     message(i.warnings.length ? i.warnings.map(esc).join("<br>") : "", "warn");
   } catch (e) {
+    if (seq !== previewSeq) return;
     box.classList.add("stale");
     message("<b>Profile cannot be built:</b> " + esc(e.message), "err");
   }
@@ -329,93 +617,444 @@ function attachHover(fig) {
   hit.addEventListener("pointerleave", () => { tip.hidden = true; xh.setAttribute("visibility", "hidden"); });
 }
 
-// ------------------------------------------------------------------ actions
+// ------------------------------------------------------------------ views, theme, report state
+function showView(name) {
+  const view = $("#view-" + name);
+  if (!view) return;
+  document.querySelectorAll(".view").forEach(v => { v.hidden = v !== view; });
+  document.querySelectorAll(".tabbtn").forEach(b => {
+    b.classList.toggle("on", b.dataset.view === name);
+    b.setAttribute("aria-selected", b.dataset.view === name);
+  });
+  const fr = view.querySelector("iframe[data-src]");
+  if (fr && !fr.getAttribute("src")) fr.src = fr.dataset.src;    // manuals are loaded on first use
+}
+
+// Reports and manuals are separate documents in frames: give them the theme and the shortcuts.
+function adoptFrame(fr) {
+  try {
+    const d = fr.contentDocument;
+    if (!d || !d.documentElement) return;
+    if (theme) d.documentElement.dataset.theme = theme; else delete d.documentElement.dataset.theme;
+    if (!d.__ptKeys) { d.addEventListener("keydown", onKey); d.__ptKeys = true; }
+  } catch (e) { /* frame not ready */ }
+}
+
+function applyTheme() {
+  const r = document.documentElement;
+  if (theme) r.dataset.theme = theme; else delete r.dataset.theme;
+  document.querySelectorAll("iframe").forEach(adoptFrame);
+}
+
+function updateReportUi() {
+  const has = !!lastReport;
+  document.querySelectorAll(".needs-report").forEach(b => { b.disabled = !has; });
+  $("#report").hidden = !has;
+  $("#report-empty").hidden = has;
+  $("#btn-toreport").hidden = !has;
+  $("#btn-rerun").hidden = !(has && reportStale);
+  $("#report-state").parentElement.classList.toggle("stale", has && reportStale);
+  $("#summary").classList.toggle("stale", has && reportStale);
+  const flag = $("#report-flag");
+  flag.hidden = !has;
+  if (!has) { $("#report-state").textContent = "No report yet."; return; }
+  const s = lastReport.summary;
+  flag.className = "flag " + (reportStale ? "stale" : (s.fail ? "fail" : "fresh"));
+  flag.title = reportStale ? "The model changed after this report was computed" : (s.fail ? s.fail + " failing checks" : "All code checks pass");
+  $("#report-state").textContent = reportStale
+    ? "⚠ The model has changed since this report was computed - the results below are out of date."
+    : `Report of "${lastReport.title}" · computed ${lastReport.time}`;
+  const note = $("#stale-note");
+  if (note) note.hidden = !reportStale;
+}
+
+function renderSummary() {
+  const s = lastReport.summary;
+  const badge = s.fail ? `<span class="badge crit">✕ ${s.fail} failing</span>` : `<span class="badge good">✓ all code checks pass</span>`;
+  const warn = s.warn ? ` <span class="badge warn">⚠ ${s.warn} advisory</span>` : "";
+  $("#summary").classList.remove("muted");
+  $("#summary").innerHTML = `<div id="stale-note" class="msg warn" hidden>The model has changed since these results were computed.
+      Press <b>Run analysis</b> (F5) to update them.</div>
+    <div class="cards">
+    <div class="card"><div class="cl">Checks</div><div class="cv">${s.pass}/${s.n}</div>${badge}${warn}</div>
+    <div class="card"><div class="cl">Precompression P/A</div><div class="cv">${s.precompression.toFixed(2)} MPa</div></div>
+    <div class="card"><div class="cl">Long-term loss</div><div class="cv">${s.loss_lt.toFixed(0)} MPa</div></div>
+    <div class="card"><div class="cl">Balanced load (% of dead)</div><div class="cv">${s.balance.map(b => b.pct_dead.toFixed(0) + "%").join(" / ")}</div></div>
+    </div>` + (s.failing.length ? `<div class="small"><b>Not satisfied:</b><ul>${s.failing.map(f => `<li>${esc(f)}</li>`).join("")}</ul></div>` : "");
+}
+
+function clearResults() {
+  lastReport = null; reportStale = false;
+  $("#summary").classList.add("muted");
+  $("#summary").innerHTML = "Press <b>Run analysis</b> (F5) to compute losses, moments, stresses and code checks.";
+  $("#report").removeAttribute("srcdoc");
+  updateReportUi();
+}
+
+// ------------------------------------------------------------------ commands
 async function run() {
-  const btn = $("#btn-run");
-  btn.disabled = true; btn.textContent = "Running…";
+  if (running) return;
+  running = true;
+  const seq = editSeq;
+  const btns = document.querySelectorAll('[data-cmd="run"]');
+  btns.forEach(b => { b.disabled = true; });
+  status("Running the analysis…");
+  const t0 = performance.now();
   try {
     const r = await api("/api/run", {model: uiToModel(ui)});
-    lastReport = r;
+    lastReport = {html: r.html, summary: r.summary, title: r.summary.title,
+                  time: new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})};
+    reportStale = seq !== editSeq;
+    renderSummary();
+    $("#report").srcdoc = r.html;
+    updateReportUi();
+    showView("report");
     const s = r.summary;
-    const badge = s.fail ? `<span class="badge crit">✕ ${s.fail} failing</span>` : `<span class="badge good">✓ all code checks pass</span>`;
-    const warn = s.warn ? ` <span class="badge warn">⚠ ${s.warn} advisory</span>` : "";
-    $("#summary").innerHTML = `<div class="cards">
-      <div class="card"><div class="cl">Checks</div><div class="cv">${s.pass}/${s.n}</div>${badge}${warn}</div>
-      <div class="card"><div class="cl">Precompression P/A</div><div class="cv">${s.precompression.toFixed(2)} MPa</div></div>
-      <div class="card"><div class="cl">Long-term loss</div><div class="cv">${s.loss_lt.toFixed(0)} MPa</div></div>
-      <div class="card"><div class="cl">Balanced load (% of dead)</div><div class="cv">${s.balance.map(b => b.pct_dead.toFixed(0) + "%").join(" / ")}</div></div>
-      </div>` + (s.failing.length ? `<div class="small">${s.failing.map(esc).join("<br>")}</div>` : "");
-    const fr = $("#report");
-    fr.hidden = false; fr.srcdoc = r.html;
-    $("#btn-open").disabled = false; $("#btn-dl").disabled = false;
+    status(`Analysis finished in ${((performance.now() - t0) / 1000).toFixed(1)} s - ${s.pass}/${s.n} checks pass` +
+           (s.fail ? `, ${s.fail} failing` : ""), false);
   } catch (e) {
+    showView("model");
+    $("#summary").classList.remove("muted");
     $("#summary").innerHTML = `<div class="msg err"><b>Analysis failed:</b> ${esc(e.message)}</div>`;
+    status("Analysis failed: " + e.message, true);
   } finally {
-    btn.disabled = false; btn.textContent = "Run analysis";
+    running = false;
+    btns.forEach(b => { b.disabled = false; });
   }
 }
 
-// In the desktop application (pywebview) files are saved through a native "Save as" dialog
-// and reports are opened in the system browser; in a normal browser blob URLs are used.
-const desktopApi = () => (window.pywebview && window.pywebview.api) || null;
-
-async function download(text, name, type) {
-  const d = desktopApi();
-  if (d) {
-    const path = await d.save_file(name, text);
-    if (path) message("Saved to " + esc(path), "warn");
-    return;
-  }
+function download(text, name, type) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([text], {type}));
   a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
-const slug = () => (ui.project.title || "model").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "model";
 
-function load(model) { ui = modelToUi(model); render(); changed(false); }
+// Show a model in the interface. `info` = file the model came from (path and name may be null).
+function load(model, info) {
+  ui = modelToUi(model);
+  lastTitle = null;
+  setDoc({path: (info && info.path) || null, name: (info && info.name) || null, dirty: false});
+  clearResults();
+  render();
+  $("#inputs").scrollTop = 0;
+  showView("model");
+  changed(false, false);
+}
 
-async function init() {
-  const ex = await api("/api/examples");
-  $("#ver").textContent = ex.version ? "v" + ex.version : "";
-  for (const n of ex.examples) $("#example").insertAdjacentHTML("beforeend", `<option value="${esc(n)}">${esc(n)}</option>`);
-  let stored = null;
-  try { stored = JSON.parse(localStorage.getItem("ptconcrete-ui")); } catch (e) { stored = null; }
-  if (stored && stored.sup && stored.spans) { ui = stored; render(); changed(false); }
-  else load((await api("/api/example?name=" + encodeURIComponent(ex.examples[0]))).model);
+async function loadText(text, info) {
+  load((await api("/api/parse_toml", {text})).model, info);
+  if (info && info.recent) recent = info.recent;
+  status("Opened " + ((info && (info.path || info.name)) || "model"));
+}
 
-  $("#example").addEventListener("change", async ev => {
-    if (!ev.target.value) return;
-    load((await api("/api/example?name=" + encodeURIComponent(ev.target.value))).model);
-    ev.target.value = "";
+async function save(saveAs) {
+  const text = (await api("/api/to_toml", {model: uiToModel(ui)})).text;
+  const suggested = doc.name || slug() + ".toml";
+  if (desk) {
+    const r = (!saveAs && doc.path) ? await call("write_model", doc.path, text) : await call("save_model_as", suggested, text);
+    if (!r) return false;                 // dialog cancelled
+    recent = r.recent || recent;
+    setDoc({path: r.path, name: r.name, dirty: false});
+    await saveSession(true);
+    status("Saved " + r.path);
+    return true;
+  }
+  download(text, suggested, "text/plain");
+  setDoc({name: suggested, dirty: false});
+  saveSession(true);
+  status("Model downloaded as " + suggested);
+  return true;
+}
+
+// Ask what to do with unsaved changes. Returns true if the caller may replace the model.
+async function guardUnsaved() {
+  if (!doc.dirty) return true;
+  const choice = await dialog({title: "Unsaved changes", html: `<p>Save the changes to <b>${esc(displayName())}</b>?</p>`,
+    buttons: [{label: "Save", value: "save", primary: true}, {label: "Don't save", value: "discard"}, {label: "Cancel", value: "cancel", cancel: true}]});
+  if (choice === "cancel") return false;
+  if (choice === "save") return await save(false);
+  return true;
+}
+
+async function openFile() {
+  if (!(await guardUnsaved())) return;
+  if (!desk) { $("#file").click(); return; }
+  const r = await call("open_model");
+  if (r) await loadText(r.text, r);
+}
+
+async function openRecent(i) {
+  const path = recent[i];
+  if (!path || !(await guardUnsaved())) return;
+  const r = await call("read_model", path);
+  await loadText(r.text, r);
+}
+
+async function openExample(name) {
+  if (!(await guardUnsaved())) return;
+  load((await api("/api/example?name=" + encodeURIComponent(name))).model, null);
+  status("Example " + name + " loaded");
+}
+
+async function closeApp(fromWindow) {
+  let choice = "discard";
+  if (doc.dirty) {
+    choice = await dialog({title: "Unsaved changes", html: `<p>Save the changes to <b>${esc(displayName())}</b> before closing?</p>`,
+      buttons: [{label: "Save", value: "save", primary: true}, {label: "Don't save", value: "discard"}, {label: "Cancel", value: "cancel", cancel: true}]});
+  }
+  let ok = choice !== "cancel";
+  if (choice === "save") { try { ok = await save(false); } catch (e) { ok = false; errorDialog("Cannot save", e.message); } }
+  if (!ok) { if (desk) call("close_cancelled").catch(() => {}); return; }
+  clearTimeout(sessionTimer);
+  if (doc.dirty) await persist({session: doc.path ? {path: doc.path} : null});    // changes discarded
+  else await saveSession(true);
+  if (desk) await call("close_window"); else window.close();
+}
+
+const SHORTCUTS = [["F5", "Run the analysis"], ["Ctrl+N", "New model"], ["Ctrl+O", "Open a model file"], ["Ctrl+S", "Save"],
+  ["Ctrl+Shift+S", "Save as"], ["Ctrl+E", "Export the report (HTML)"], ["Ctrl+P", "Print the report / save as PDF"],
+  ["Ctrl+1 … Ctrl+5", "Model · Report · User manual · Theory · Verification"], ["F1", "User manual"],
+  ["Ctrl + mouse wheel", "Zoom"], ["Esc", "Close a dialog or menu"]];
+
+const COMMANDS = {
+  "new": async () => { if (await guardUnsaved()) { load(clone(TEMPLATE), null); status("New model"); } },
+  "open": openFile,
+  "save": () => save(false),
+  "save-as": () => save(true),
+  "run": run,
+  "export-report": async () => {
+    if (!lastReport) return status("Run the analysis first - there is no report yet.", true);
+    const name = slug() + ".html";
+    if (!desk) return download(lastReport.html, name, "text/html");
+    const r = await call("export_report", name, lastReport.html);
+    if (r) status("Report saved to " + r.path);
+  },
+  "print-report": () => {
+    if (!lastReport) return status("Run the analysis first - there is no report yet.", true);
+    showView("report");
+    const w = $("#report").contentWindow;
+    w.focus(); w.print();
+  },
+  "open-report": async () => {
+    if (!lastReport) return status("Run the analysis first - there is no report yet.", true);
+    if (desk) { await call("open_in_browser", lastReport.html); status("Report opened in the web browser"); }
+    else window.open(URL.createObjectURL(new Blob([lastReport.html], {type: "text/html"})), "_blank");
+  },
+  "theme": () => {
+    const dark = theme ? theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+    theme = dark ? "light" : "dark";
+    applyTheme();
+    persist({theme});
+  },
+  "shortcuts": () => dialog({title: "Keyboard shortcuts",
+    html: "<table>" + SHORTCUTS.map(([k, t]) => `<tr><td><kbd>${esc(k)}</kbd></td><td>${esc(t)}</td></tr>`).join("") + "</table>",
+    buttons: [{label: "Close", value: true, primary: true}]}),
+  "about": () => dialog({title: "ptconcrete " + appVersion,
+    html: `<p>Post-tensioned concrete design: tendon profiles by CGS heights, prestress losses, secondary moments,
+      service stress checks to ACI 318-19 and EN 1992-1-1:2004, with a built-in verification suite.</p>
+      <p><b>Development preview.</b> The ACI 318-19 and EN 1992-1-1:2004 values have been checked against the code
+      texts; the few exceptions are flagged "unverified" (see User manual, Code value register). EN 1992-1-1 values are
+      the recommended ones - check the National Annex. Results must be reviewed by a qualified engineer.</p>` +
+      (logPath ? `<p class="muted small">Log file: ${esc(logPath)}</p>` : ""),
+    buttons: [{label: "Close", value: true, primary: true}]}),
+  "exit": () => closeApp(false),
+  "confirm-close": () => closeApp(true),
+};
+
+// Single entry point for toolbar buttons, keyboard shortcuts and the native menu bar.
+async function cmd(name) {
+  closeMenu();
+  if (modalClose) {                       // a dialog is open: only closing the window may interrupt it
+    if (name !== "confirm-close") return;
+    modalClose(null);
+    await new Promise(r => setTimeout(r, 0));
+  }
+  try {
+    if (name.startsWith("view:")) return showView(name.slice(5));
+    if (name.startsWith("example:")) return await openExample(name.slice(8));
+    if (name.startsWith("recent:")) return await openRecent(+name.slice(7));
+    if (COMMANDS[name]) await COMMANDS[name]();
+  } catch (e) {
+    status(e.message, true);
+    errorDialog("ptconcrete", e.message);
+  }
+}
+
+const VIEW_KEYS = {"1": "model", "2": "report", "3": "user", "4": "theory", "5": "verification"};
+
+function onKey(ev) {
+  const k = (ev.key || "").toLowerCase(), mod = ev.ctrlKey || ev.metaKey;
+  let c = null;
+  if (ev.key === "F5" || (mod && k === "enter")) c = "run";
+  else if (ev.key === "F1") c = "view:user";
+  else if (ev.key === "Escape") { closeMenu(); return; }
+  else if (mod && !ev.altKey) {
+    if (k === "s") c = ev.shiftKey ? "save-as" : "save";
+    else if (k === "o") c = "open";
+    else if (k === "n") c = "new";
+    else if (k === "e") c = "export-report";
+    else if (k === "p") c = "print-report";
+    else if (k === "r" && DESKTOP) c = "";                 // no page reload in the application window
+    else if (VIEW_KEYS[k]) c = "view:" + VIEW_KEYS[k];
+  }
+  if (c === null) return;
+  ev.preventDefault();
+  if (c) cmd(c);
+}
+
+// ------------------------------------------------------------------ pane width
+let paneWanted = PANE_DEFAULT;   // width chosen by the user; the shown width also respects the window size
+
+function setPane(w) {
+  paneWanted = Math.round(Math.max(360, Math.min(820, w)));
+  fitPane();
+  return paneWanted;
+}
+
+function fitPane() {
+  const max = Math.max(360, window.innerWidth - 460);
+  $("#work").style.setProperty("--pane", Math.min(paneWanted, max) + "px");
+}
+
+function wireSplitter() {
+  const sp = $("#splitter");
+  let width = null;
+  sp.addEventListener("pointerdown", ev => {
+    ev.preventDefault();
+    sp.setPointerCapture(ev.pointerId);
+    sp.classList.add("drag"); document.body.classList.add("resizing");
+    const left = $("#work").getBoundingClientRect().left;
+    const move = e => { width = setPane(e.clientX - left - 3); };
+    const up = () => {
+      sp.classList.remove("drag"); document.body.classList.remove("resizing");
+      sp.removeEventListener("pointermove", move);
+      if (width) persist({pane_width: width});
+    };
+    sp.addEventListener("pointermove", move);
+    sp.addEventListener("pointerup", up, {once: true});
+    sp.addEventListener("pointercancel", up, {once: true});
   });
-  $("#btn-new").addEventListener("click", () => load(JSON.parse(JSON.stringify(TEMPLATE))));
+  sp.addEventListener("dblclick", () => persist({pane_width: setPane(PANE_DEFAULT)}));
+  window.addEventListener("resize", fitPane);
+}
+
+// ------------------------------------------------------------------ start-up
+function wire() {
+  document.addEventListener("click", ev => {
+    const el = ev.target.closest("[data-cmd]");
+    if (el && !el.disabled) { cmd(el.dataset.cmd); return; }
+    if (ev.target.closest("#btn-openmenu")) { openMenu($("#btn-openmenu")); return; }
+    const tab = ev.target.closest(".tabbtn");
+    if (tab) { showView(tab.dataset.view); return; }
+    if (!ev.target.closest("#menu")) closeMenu();
+  });
+  window.addEventListener("blur", closeMenu);
+  document.addEventListener("keydown", onKey);
+  document.querySelectorAll("iframe").forEach(fr => fr.addEventListener("load", () => adoptFrame(fr)));
+  wireSplitter();
+
+  // model file chosen in the browser (the desktop application uses a native dialog instead)
   $("#file").addEventListener("change", async ev => {
     const f = ev.target.files[0];
-    if (!f) return;
-    try { load((await api("/api/parse_toml", {text: await f.text()})).model); }
-    catch (e) { message("<b>Cannot open file:</b> " + esc(e.message), "err"); }
     ev.target.value = "";
+    if (!f) return;
+    try { await loadText(await f.text(), {name: f.name}); }
+    catch (e) { errorDialog("Cannot open " + f.name, e.message); }
   });
-  $("#btn-save").addEventListener("click", async () => {
-    try { download((await api("/api/to_toml", {model: uiToModel(ui)})).text, slug() + ".toml", "text/plain"); }
-    catch (e) { message("<b>Cannot save:</b> " + esc(e.message), "err"); }
+
+  // a .toml file dragged onto the window
+  let depth = 0;
+  const hasFiles = ev => ev.dataTransfer && [...ev.dataTransfer.types].includes("Files");
+  window.addEventListener("dragenter", ev => { if (hasFiles(ev)) { depth++; $("#drop").hidden = false; } });
+  window.addEventListener("dragleave", ev => { if (hasFiles(ev) && --depth <= 0) { depth = 0; $("#drop").hidden = true; } });
+  window.addEventListener("dragover", ev => { if (hasFiles(ev)) ev.preventDefault(); });
+  window.addEventListener("drop", async ev => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    depth = 0; $("#drop").hidden = true;
+    const f = ev.dataTransfer.files[0];
+    if (!f || modalClose || !(await guardUnsaved())) return;
+    try { await loadText(await f.text(), {name: f.name}); }
+    catch (e) { errorDialog("Cannot open " + f.name, e.message); }
   });
-  $("#btn-run").addEventListener("click", run);
-  $("#btn-open").addEventListener("click", () => {
-    if (!lastReport) return;
-    const d = desktopApi();
-    if (d) d.open_in_browser(lastReport.html);
-    else window.open(URL.createObjectURL(new Blob([lastReport.html], {type: "text/html"})), "_blank");
-  });
-  $("#btn-dl").addEventListener("click", () => { if (lastReport) download(lastReport.html, slug() + ".html", "text/html"); });
-  $("#btn-theme").addEventListener("click", () => {
-    const r = document.documentElement;
-    const dark = r.dataset.theme ? r.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
-    r.dataset.theme = dark ? "light" : "dark";
+
+  window.addEventListener("beforeunload", ev => {      // browser tab only; the application window asks itself
+    if (!DESKTOP && doc.dirty) { ev.preventDefault(); ev.returnValue = ""; }
   });
 }
 
-init().catch(e => message("<b>Cannot reach the ptconcrete engine:</b> " + esc(e.message) +
-  ". Start it with <code>ptconcrete gui</code>.", "err"));
+async function init() {
+  wire();
+  if (DESKTOP) {
+    desk = await bridgeReady();
+    if (!desk) status("The connection to the program window did not start - files are saved as downloads.", true);
+  }
+  const ex = await api("/api/examples");
+  exampleNames = ex.examples;
+  appVersion = ex.version ? "v" + ex.version : "";
+  $("#ver").textContent = appVersion;
+
+  const state = desk ? await call("get_state") : {settings: localState(), startup: null};
+  const s = state.settings || {};
+  logPath = state.log || "";
+  theme = s.theme === "light" || s.theme === "dark" ? s.theme : null;
+  applyTheme();
+  setPane(s.pane_width || PANE_DEFAULT);
+  recent = s.recent || [];
+
+  let loaded = false;
+  if (state.startup) {                                   // model file given on the command line
+    try {
+      if (state.startup.error) throw new Error(state.startup.error);
+      await loadText(state.startup.text, state.startup);
+      loaded = true;
+    } catch (e) { errorDialog("Cannot open the model file", e.message); }
+  }
+  const ses = s.session;
+  if (!loaded && ses && ses.ui && ses.ui.sup && ses.ui.spans) {      // continue the last session
+    try {
+      load(uiToModel(ses.ui), {path: ses.path, name: ses.name});
+      if (ses.dirty) { setDoc({dirty: true}); status("Unsaved changes from the last session were restored"); }
+      loaded = true;
+    } catch (e) { loaded = false; }
+  }
+  if (!loaded && ses && ses.path && desk) {
+    try { const r = await call("read_model", ses.path); await loadText(r.text, r); loaded = true; } catch (e) { loaded = false; }
+  }
+  if (!loaded) load((await api("/api/example?name=" + encodeURIComponent(exampleNames[0]))).model, null);
+  window.ptApp = {cmd, selfCheck};
+}
+
+// Exercises the window from the inside (ptconcrete.exe --window-test): bridge, an input change
+// through a select box, live preview and a full analysis. The result is read by desktop.py.
+async function selfCheck() {
+  const out = {ok: false, desktop: DESKTOP, bridge: !!desk, steps: []};
+  try {
+    if (DESKTOP && !desk) throw new Error("the desktop bridge is missing");
+    if (desk) {
+      await call("save_state", {pane_width: 456});
+      if ((await call("get_state")).settings.pane_width !== 456) throw new Error("settings round trip failed");
+      out.steps.push("settings");
+    }
+    const sel = document.querySelector('select[data-p="project.code"]');
+    sel.value = sel.value === "EC2-2004" ? "ACI318-19" : "EC2-2004";
+    sel.dispatchEvent(new Event("change", {bubbles: true}));
+    if (!doc.dirty) throw new Error("an edit did not mark the model as modified");
+    await preview();
+    if ($("#preview").classList.contains("stale") || !$("#preview svg")) throw new Error("the preview was not drawn");
+    out.steps.push("select + preview");
+    await run();
+    if (!lastReport) throw new Error("the analysis produced no report");
+    out.checks = lastReport.summary.n;
+    out.steps.push("analysis");
+    out.ok = true;
+  } catch (e) { out.error = e.message; }
+  window.__ptSelfCheck = JSON.stringify(out);
+}
+
+init().catch(e => {
+  message("<b>ptconcrete could not start:</b> " + esc(e.message), "err");
+  status("ptconcrete could not start: " + e.message, true);
+});
 })();

@@ -15,7 +15,7 @@ import numpy as np
 
 from .. import __version__
 from ..analysis.run import Results
-from ..section import TSection
+from ..section import TSection, make_layout
 from ..verification import PLANNED, to_markdown
 from .svg import fmt, line_chart, step_segments
 
@@ -31,14 +31,20 @@ def _md_html(text: str) -> str:
 
 
 # --------------------------------------------------------------------------- elevation
-def elevation_svg(profile, props, section, fig_id: str = "elev") -> str:
+def elevation_svg(profile, props, section, fig_id: str = "elev", layout=None) -> str:
     """Longitudinal section: member outline, centroid, tendon (CGS), supports, dimensions.
 
-    Used by the report and by the GUI live preview (needs no analysis results).
+    Used by the report and by the GUI live preview (needs no analysis results). ``layout`` gives the
+    section of every span and their vertical alignment; without it the member has ``section``
+    throughout. Heights of the profile are above the datum of the layout (the lowest soffit).
     """
+    sup = profile.supports
+    if layout is None:
+        layout = make_layout([section] * (len(sup) - 1))
+    nsp = len(sup) - 1
     W, top, depth_px = 960, 46, 150
     left, right = 46, 46
-    L, h = profile.length, props.h
+    L, h = profile.length, layout.height
     hs = (W - left - right) / L
     vs = depth_px / h
     exag = vs / hs
@@ -49,34 +55,70 @@ def elevation_svg(profile, props, section, fig_id: str = "elev") -> str:
     def Y(height_m):
         return top + (h - np.asarray(height_m)) * vs
 
+    def span_at(x):
+        return int(min(max(np.searchsorted(sup[1:-1], x, side="right"), 0), nsp - 1))
+
     bot = top + depth_px
     Ht = bot + 92
+    stepped = not layout.prismatic
     p = [f'<svg viewBox="0 0 {W} {Ht}" class="chart-svg elev" role="img" '
          f'aria-label="Longitudinal section with tendon profile">']
-    p.append(f'<rect x="{left}" y="{top}" width="{W - left - right}" height="{depth_px}" class="member"/>')
-    sec = section
+    if not stepped:
+        p.append(f'<rect x="{left}" y="{top}" width="{W - left - right}" height="{depth_px}" class="member"/>')
+    else:       # outline: along the tops from left to right, back along the soffits
+        pts_o = []
+        for i in range(nsp):
+            pts_o += [(sup[i], layout.top[i]), (sup[i + 1], layout.top[i])]
+        for i in reversed(range(nsp)):
+            pts_o += [(sup[i + 1], layout.soffit[i]), (sup[i], layout.soffit[i])]
+        p.append('<polygon points="' + " ".join(f"{float(X(a)):.1f},{float(Y(b)):.1f}" for a, b in pts_o)
+                 + '" class="member"/>')
     # support faces (flat-top profile)
     for xf, lab in profile.faces:
         X0 = float(X(xf))
-        p.append(f'<line x1="{X0:.1f}" x2="{X0:.1f}" y1="{top}" y2="{bot}" class="face"><title>{E(lab)} '
+        j = span_at(xf if xf not in sup else xf + 1e-9)
+        p.append(f'<line x1="{X0:.1f}" x2="{X0:.1f}" y1="{float(Y(layout.top[j])):.1f}" '
+                 f'y2="{float(Y(layout.soffit[j])):.1f}" class="face"><title>{E(lab)} '
                  f'x = {xf:.3f} m</title></line>')
-    if isinstance(sec, TSection):
-        yf = float(Y(h - sec.hf / 1000.0))
-        p.append(f'<line x1="{left}" x2="{W - right}" y1="{yf:.1f}" y2="{yf:.1f}" class="flange"/>')
-        p.append(f'<text x="{W - right - 4}" y="{yf - 4:.1f}" class="reflabel" text-anchor="end">'
-                 f'flange {sec.hf:.0f} mm</text>')
-    yc = float(Y(props.yb))
-    p.append(f'<line x1="{left}" x2="{W - right}" y1="{yc:.1f}" y2="{yc:.1f}" class="centroid"/>')
+    for i in range(nsp):
+        xa, xb = float(X(sup[i])), float(X(sup[i + 1]))
+        sec = layout.sections[i]
+        if isinstance(sec, TSection):
+            yf = float(Y(layout.top[i] - sec.hf / 1000.0))
+            p.append(f'<line x1="{xa:.1f}" x2="{xb:.1f}" y1="{yf:.1f}" y2="{yf:.1f}" class="flange"/>')
+            if i == nsp - 1 or stepped:
+                p.append(f'<text x="{xb - 4:.1f}" y="{yf - 4:.1f}" class="reflabel" text-anchor="end">'
+                         f'flange {sec.hf:.0f} mm</text>')
+        yc = float(Y(layout.centroid(i)))
+        p.append(f'<line x1="{xa:.1f}" x2="{xb:.1f}" y1="{yc:.1f}" y2="{yc:.1f}" class="centroid"/>')
+        if stepped:
+            p.append(f'<text x="{(xa + xb) / 2:.1f}" y="{top - 22}" class="reflabel" text-anchor="middle">'
+                     f'h = {layout.props[i].h * 1000:.0f} mm</text>')
     xx = np.linspace(0, L, 900)
     yy = profile.y(xx)
     pts = " ".join(f"{a:.1f},{b:.1f}" for a, b in zip(X(xx), Y(yy)))
     p.append(f'<polyline points="{pts}" class="tendon"/>')
+
+    def local(x, height_mm):
+        """Label of a tendon height: above the soffit of its span, or below the top where the depth changes."""
+        if not stepped:
+            return f"{height_mm:.0f}", f"CGS = {height_mm:.0f} mm"
+        k = [i for i in range(1, nsp) if abs(sup[i] - x) < 1e-9]
+        if k and abs(layout.soffit[k[0]] - layout.soffit[k[0] - 1]) > 1e-9:      # depth changes here
+            d = layout.top[k[0]] * 1000.0 - height_mm
+            return f"{d:.0f} (top)", f"CGS = {d:.0f} mm below the top"
+        j = span_at(x) if not k else k[0]
+        if abs(x - L) < 1e-9:
+            j = nsp - 1
+        v = height_mm - layout.soffit[j] * 1000.0
+        return f"{v:.0f}", f"CGS = {v:.0f} mm above the soffit"
+
     # inflection / segment joints
     keys_x = {round(k.x, 6) for k in profile.key_points} | {round(f[0], 6) for f in profile.faces}
     for seg in profile.segments[1:]:
         if round(seg.x0, 6) not in keys_x:
             p.append(f'<circle cx="{float(X(seg.x0)):.1f}" cy="{float(Y(seg.y0)):.1f}" r="3.5" class="infl">'
-                     f'<title>Inflection point x = {seg.x0:.2f} m, CGS = {seg.y0 * 1000:.0f} mm</title></circle>')
+                     f'<title>Inflection point x = {seg.x0:.2f} m, {local(seg.x0, seg.y0 * 1000)[1]}</title></circle>')
     for k in profile.key_points:
         cx, cy = float(X(k.x)), float(Y(k.cgs / 1000.0))
         p.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="4.5" class="key"/>')
@@ -86,41 +128,52 @@ def elevation_svg(profile, props, section, fig_id: str = "elev") -> str:
             ty = top - 6
         anchor = "start" if k.x == 0 else ("end" if abs(k.x - L) < 1e-9 else "middle")
         dx = 6 if anchor == "start" else (-6 if anchor == "end" else 0)
-        p.append(f'<text x="{cx + dx:.1f}" y="{ty:.1f}" class="cgslabel" text-anchor="{anchor}">{k.cgs:.0f}</text>')
-    for i, s in enumerate(profile.supports):
-        sx = float(X(s))
+        p.append(f'<text x="{cx + dx:.1f}" y="{ty:.1f}" class="cgslabel" text-anchor="{anchor}">'
+                 f'{local(k.x, k.cgs)[0]}</text>')
+    for i, s_ in enumerate(sup):
+        sx = float(X(s_))
+        near = [j for j in (i - 1, i) if 0 <= j < nsp]
+        yb_ = float(Y(min(layout.soffit[j] for j in near)))      # under the deeper of the two spans
         w = profile.support_widths[i] / 1000.0
         if w > 0:
-            xa_, xb_ = float(X(max(s - w / 2, 0.0))), float(X(min(s + w / 2, L)))
-            p.append(f'<rect x="{xa_:.1f}" y="{bot}" width="{xb_ - xa_:.1f}" height="16" class="column">'
-                     f'<title>Support S{i + 1}: width {w * 1000:.0f} mm</title></rect>')
+            xa_, xb_ = float(X(max(s_ - w / 2, 0.0))), float(X(min(s_ + w / 2, L)))
+            p.append(f'<rect x="{xa_:.1f}" y="{yb_:.1f}" width="{xb_ - xa_:.1f}" height="{bot + 16 - yb_:.1f}" '
+                     f'class="column"><title>Support S{i + 1}: width {w * 1000:.0f} mm</title></rect>')
         else:
-            p.append(f'<path d="M{sx:.1f},{bot} l-9,15 h18 z" class="support"/>')
+            p.append(f'<path d="M{sx:.1f},{yb_:.1f} l-9,15 h18 z" class="support"/>')
         p.append(f'<text x="{sx:.1f}" y="{bot + 29}" class="tick" text-anchor="middle">S{i + 1}</text>')
     yd = bot + 52
-    for a, b in zip(profile.supports[:-1], profile.supports[1:]):
-        xa, xb = float(X(a)), float(X(b))
+    for a_, b_ in zip(sup[:-1], sup[1:]):
+        xa, xb = float(X(a_)), float(X(b_))
         p.append(f'<line x1="{xa:.1f}" x2="{xb:.1f}" y1="{yd}" y2="{yd}" class="dim"/>')
         p.append(f'<line x1="{xa:.1f}" x2="{xa:.1f}" y1="{yd - 5}" y2="{yd + 5}" class="dim"/>')
         p.append(f'<line x1="{xb:.1f}" x2="{xb:.1f}" y1="{yd - 5}" y2="{yd + 5}" class="dim"/>')
-        p.append(f'<text x="{(xa + xb) / 2:.1f}" y="{yd - 6}" class="tick" text-anchor="middle">{b - a:.2f} m</text>')
-    p.append(f'<text x="{left}" y="{Ht - 8}" class="reflabel">CGS labels in mm above soffit · dash-dot line = '
-             f'centroid (y_b = {props.yb * 1000:.0f} mm) · depth h = {h * 1000:.0f} mm · vertical scale '
-             f'exaggerated x{exag:.0f}</text>')
+        p.append(f'<text x="{(xa + xb) / 2:.1f}" y="{yd - 6}" class="tick" text-anchor="middle">{b_ - a_:.2f} m</text>')
+    if not stepped:
+        caption = (f'CGS labels in mm above soffit · dash-dot line = '
+                   f'centroid (y_b = {layout.props[0].yb * 1000:.0f} mm) · depth h = {h * 1000:.0f} mm · vertical scale '
+                   f'exaggerated x{exag:.0f}')
+    else:
+        caption = (f'CGS labels in mm above the soffit of the span; "(top)" = below the top, where the depth changes · '
+                   f'dash-dot lines = centroid of each span · {"tops" if layout.align == "top" else "soffits"} flush · '
+                   f'vertical scale exaggerated x{exag:.0f}')
+    p.append(f'<text x="{left}" y="{Ht - 8}" class="reflabel">{caption}</text>')
     p.append(f'<line class="xhair" x1="0" x2="0" y1="{top}" y2="{bot}" visibility="hidden"/>')
     p.append(f'<rect class="hit" x="{left}" y="{top - 20}" width="{W - left - right}" height="{depth_px + 40}"/>')
     p.append("</svg>")
     xs = np.linspace(0, L, 601)
+    jx = np.clip(np.searchsorted(sup[1:-1], xs, side="right"), 0, nsp - 1)
+    soffit_x = np.array(layout.soffit)[jx]
+    yc_x = np.array([layout.centroid(i) for i in range(nsp)])[jx]
     meta = {"x0": 0.0, "x1": L, "pl": left, "pr": W - right, "W": W, "unit": "mm", "series": [
         {"name": "CGS above soffit", "slot": 1, "x": xs.round(4).tolist(),
-         "y": (profile.y(xs) * 1000).round(1).tolist()},
+         "y": ((profile.y(xs) - soffit_x) * 1000).round(1).tolist()},
         {"name": "eccentricity e (+ below centroid)", "slot": 2, "x": xs.round(4).tolist(),
-         "y": ((props.yb - profile.y(xs)) * 1000).round(1).tolist()}]}
+         "y": ((yc_x - profile.y(xs)) * 1000).round(1).tolist()}]}
     return (f'<figure class="chart" id="{fig_id}">' + "".join(p) + '<div class="tip" hidden></div>'
             f'<script type="application/json" class="chart-data">{json.dumps(meta)}</script></figure>')
 
 
-# --------------------------------------------------------------------------- helpers
 def _pt_label(r: Results, xv: float) -> str:
     for i, s in enumerate(r.profile.supports):
         if abs(s - xv) < 1e-9:
@@ -169,7 +222,8 @@ def build_report(r: Results, verification_results) -> str:
 
     # summary
     cards = [
-        _card("Effective precompression P/A", f"{r.precompression:.2f} MPa", "average along the member"),
+        _card("Effective precompression P/A", f"{r.precompression:.2f} MPa",
+              "average along the member" if m.lay.prismatic else "smallest span average"),
         _card("Jacking stress", f"{m.sigma_jack:.0f} MPa", f"{m.sigma_jack / m.strand.fpk:.2f} f<sub>pk</sub>"),
         _card("Anchor set", " / ".join(f'{a["L_set"]:.1f} m' for a in r.anchor_info),
               "influence length L<sub>set</sub>" + (" (short tendon!)" if any(a["short"] for a in r.anchor_info) else "")),
@@ -181,18 +235,31 @@ def build_report(r: Results, verification_results) -> str:
               "see Checks tab" + (f" · <b>{n_fail} failing</b>" if n_fail else "")
               + (f" · {n_warn} advisory" if n_warn else "")),
     ]
-    span_rows = [[i + 1, f"{s.length:.2f}", f"{s.cgs_left:.0f}", f"{s.cgs_low:.0f}", f"{s.cgs_right:.0f}",
-                  f"{s.low_at:.2f}", f"{s.infl_left:.2f}", f"{s.infl_right:.2f}"] for i, s in enumerate(m.spans)]
+    lay = m.lay
+    so = [v * 1000.0 for v in lay.soffit]          # soffit of each span above the datum [mm]
+    span_rows = [[i + 1, f"{s.length:.2f}", f"{s.cgs_left - so[i]:.0f}", f"{s.cgs_low - so[i]:.0f}",
+                  f"{s.cgs_right - so[i]:.0f}", f"{s.low_at:.2f}", f"{s.infl_left:.2f}", f"{s.infl_right:.2f}"]
+                 for i, s in enumerate(m.spans)]
+
+    def sec_text(sec):
+        return (f"Rectangle b = {sec.b:.0f} mm, h = {sec.h:.0f} mm" if not isinstance(sec, TSection) else
+                f"T-section b<sub>f</sub> = {sec.bf:.0f}, h<sub>f</sub> = {sec.hf:.0f}, b<sub>w</sub> = {sec.bw:.0f}, "
+                f"h = {sec.h:.0f} mm")
+    sec_rows = [[i + 1, sec_text(sec), f"{pr.A:.4f}", f"{pr.I:.5f}", f"{pr.yb * 1000:.0f}", f"{pr.yt * 1000:.0f}",
+                 f"{so[i]:.0f}", f"{b_['sw']:.1f}"]
+                for i, (sec, pr, b_) in enumerate(zip(lay.sections, lay.props, r.span_balance))]
+    step_rows = [[f"S{s_['support']}", f"{s_['shift_mm']:+.0f}", f"{s_['P']:.0f}", f"{s_['moment']:.0f}"]
+                 for s_ in r.steps]
     bal_rows = [[b["span"], f'{b["w_bal"]:.1f}', f'{b["sw"]:.1f}', f'{b["sw"] + b["sdl"]:.1f}',
                  f'{b["pct_sw"]:.0f} %', f'{b["pct_dead"]:.0f} %',
                  ", ".join(f"{v:.0f}" for v in b["w_reverse"]) or "-"] for b in r.span_balance]
-    sec = m.section
-    sec_txt = (f"Rectangle b = {sec.b:.0f} mm, h = {sec.h:.0f} mm" if not isinstance(sec, TSection) else
-               f"T-section b<sub>f</sub> = {sec.bf:.0f}, h<sub>f</sub> = {sec.hf:.0f}, b<sub>w</sub> = {sec.bw:.0f}, h = {sec.h:.0f} mm")
+    sec_txt = (sec_text(lay.sections[0]) if lay.prismatic else
+               f"different per span, {'tops' if lay.align == 'top' else 'soffits'} flush - see the table below")
     fr = m.friction
     input_rows = [
         ["Design code", E(m.code)], ["Member type", E(m.member)], ["Section", sec_txt],
-        ["A, I, y<sub>b</sub>", f"{r.props.A:.4f} m², {r.props.I:.5f} m⁴, {r.props.yb * 1000:.0f} mm"],
+        ["A, I, y<sub>b</sub>", f"{r.props.A:.4f} m², {r.props.I:.5f} m⁴, {r.props.yb * 1000:.0f} mm"
+                                if lay.prismatic else "per span - see the table below"],
         ["Concrete", f"f<sub>c</sub> = {m.concrete.fc:.0f} MPa, f<sub>ci</sub> = {m.concrete.fci:.0f} MPa, "
                      f"E<sub>c</sub> = {m.concrete.modulus(m.code):.0f} MPa, E<sub>ci</sub> = "
                      f"{m.concrete.modulus(m.code, True):.0f} MPa"],
@@ -209,7 +276,16 @@ def build_report(r: Results, verification_results) -> str:
     notes = "".join(f"<li>{E(n)}</li>" for n in r.notes)
     summary = (f'<div class="cards">{"".join(cards)}</div>'
                f'<h3>Input</h3>{_table(["Item", "Value"], input_rows)}'
-               f'<h3>Tendon profile input (CGS above soffit)</h3>'
+               + ("" if lay.prismatic else
+                  '<h3>Sections</h3>'
+                  + _table(["Span", "Section", "A [m²]", "I [m⁴]", "y<sub>b</sub> [mm]", "y<sub>t</sub> [mm]",
+                            "soffit above lowest soffit [mm]", "self weight [kN/m]"], sec_rows)
+                  + '<h3>Changes of section</h3>'
+                  + _table(["Support", "shift of centroid, upward + [mm]", "P<sub>eff</sub> [kN]",
+                            "jump of the primary moment P × shift [kN·m]"], step_rows)
+                  + "<p class='cap'>The eccentricity is measured from the centroid of the local section, so this "
+                    "moment is part of M<sub>1</sub> (theory manual, section 8).</p>")
+               + f'<h3>Tendon profile input (CGS above {"soffit" if lay.prismatic else "the soffit of each span"})</h3>'
                + _table(["Span", "L [m]", "CGS left [mm]", "CGS low [mm]", "CGS right [mm]", "low at [L]",
                          "infl. left [L]", "infl. right [L]"], span_rows)
                + '<h3>Load balancing (effective prestress)</h3>'
@@ -220,11 +296,13 @@ def build_report(r: Results, verification_results) -> str:
     # elevation
     seg_rows = [[f"{s.x0:.2f}", f"{s.x1:.2f}", f"{s.y0 * 1000:.0f}", f"{s.curvature:.5f}",
                  f"{sl.w_up:.1f}"] for s, sl in zip(r.profile.segments, r.segment_loads)]
-    elev = (elevation_svg(r.profile, r.props, m.section) + "<p class='cap'>Hover over the drawing to read CGS and eccentricity. "
+    elev = (elevation_svg(r.profile, r.props, m.section, layout=lay) + "<p class='cap'>Hover over the drawing to read CGS and eccentricity. "
             "Filled dots: supports and low points; hollow dots: inflection points; thin vertical lines: support "
             "faces (flat-top profile over the support width).</p>"
             "<h3>Parabolic segments</h3>"
-            + _table(["x start [m]", "x end [m]", "CGS at start [mm]", "y'' [1/m]", "w<sub>up</sub> [kN/m]"], seg_rows))
+            + _table(["x start [m]", "x end [m]",
+                      "CGS at start [mm]" if lay.prismatic else "height at start above the lowest soffit [mm]",
+                      "y'' [1/m]", "w<sub>up</sub> [kN/m]"], seg_rows))
 
     # tendon force
     short = {"jacking": "jacking limit", "anchorage_after_transfer": "anchor limit",
@@ -260,7 +338,8 @@ def build_report(r: Results, verification_results) -> str:
     sdl = r.span_balance[0]["sdl"]
     eq_chart = line_chart("c-eq", [{"name": "equivalent load w_up (effective)", "x": sx, "y": sy, "slot": 1}],
                           "x [m]", "Upward load [kN/m]", "kN/m",
-                          hlines=[(sw, f"self weight {sw:.1f}"), (sw + sdl, f"SW + SDL {sw + sdl:.1f}")],
+                          hlines=([(sw, f"self weight {sw:.1f}"), (sw + sdl, f"SW + SDL {sw + sdl:.1f}")]
+                                  if len({(b_["sw"], b_["sdl"]) for b_ in r.span_balance}) == 1 else []),
                           xmin=0, xmax=L, vlines=[(s, f"S{i + 1}") for i, s in enumerate(sup)])
     pl_rows = [[f"{xv:.2f}", f"{F:.1f}", E(lab)] for xv, F, lab in r.point_loads]
     eq = (eq_chart + "<p class='cap'>Positive = upward on the concrete. Downward spikes near interior supports are the "
@@ -329,7 +408,7 @@ def build_report(r: Results, verification_results) -> str:
                      "checks")
               + "<p class='cap'>Stresses: tension +, compression −; compression checks compare magnitudes. "
                 "ADVISORY = a reference value (not a code limit) is exceeded; read the note. "
-                "Every code value is shown as <i>unverified</i> until it has been checked against the licensed "
+                "A code value is shown as <i>unverified</i> until it has been checked against the licensed "
                 "code text (see User manual → Code value register).</p>")
 
     # verification

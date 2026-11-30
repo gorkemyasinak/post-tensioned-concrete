@@ -8,43 +8,87 @@
 </head>
 <body>
 <header class="bar">
-  <div class="brand"><b>ptconcrete</b> <span id="ver" class="muted"></span>
-    <span class="muted sub">post-tensioned concrete design</span></div>
-  <div class="actions">
-    <select id="example" aria-label="Load an example model"><option value="">Load example…</option></select>
-    <button id="btn-new" type="button" title="Start a new model from a simple template">New</button>
-    <label class="btn" title="Open a .toml model file">Open…<input type="file" id="file" accept=".toml,text/plain" hidden/></label>
-    <button id="btn-save" type="button" title="Download the current model as a .toml file">Save TOML</button>
-    <button id="btn-run" type="button" class="primary" title="Run the full analysis and show the report">Run analysis</button>
-    <button id="btn-theme" type="button" class="icon" aria-label="Toggle light/dark theme" title="Light / dark">◐</button>
+  <div class="brand"><b>ptconcrete</b> <span id="ver" class="muted"></span></div>
+  <div class="tools" role="toolbar" aria-label="Model">
+    <button type="button" data-cmd="new" title="New model (Ctrl+N)">New</button>
+    <span class="split">
+      <button type="button" data-cmd="open" title="Open a model file (Ctrl+O)">Open…</button>
+      <button type="button" id="btn-openmenu" class="caret" aria-haspopup="menu" aria-label="Recent files and examples"
+              title="Recent files and examples">▾</button>
+    </span>
+    <button type="button" data-cmd="save" title="Save the model (Ctrl+S)">Save</button>
+    <button type="button" data-cmd="save-as" title="Save the model under a new name (Ctrl+Shift+S)">Save as…</button>
+    <span class="sep"></span>
+    <button type="button" data-cmd="run" id="btn-run" class="primary" title="Run the full analysis (F5)">▶ Run analysis</button>
+  </div>
+  <div class="tools right">
+    <button type="button" data-cmd="shortcuts" class="icon" aria-label="Keyboard shortcuts" title="Keyboard shortcuts">⌨</button>
+    <button type="button" data-cmd="theme" class="icon" aria-label="Toggle light/dark theme" title="Light / dark theme">◐</button>
   </div>
 </header>
-<nav class="helpbar">Help:
-  <a href="/docs/user" target="_blank" rel="noopener">User manual</a> ·
-  <a href="/docs/theory" target="_blank" rel="noopener">Theory</a> ·
-  <a href="/docs/verification" target="_blank" rel="noopener">Verification</a>
-  <span class="muted">· Hover over <span class="q">?</span> next to any field for an explanation.</span>
-</nav>
-<div class="layout">
+
+<div class="work" id="work">
   <aside id="inputs" aria-label="Model input"></aside>
-  <main>
-    <section class="panel">
-      <div class="panel-head"><h2>Longitudinal section</h2><span class="muted">live preview of the tendon profile</span></div>
-      <div id="preview" class="preview"></div>
-      <div id="pinfo" class="muted small"></div>
-      <div id="msg" class="msg" hidden></div>
-    </section>
-    <section class="panel">
-      <div class="panel-head"><h2>Results</h2>
-        <div class="resbtns">
-          <button id="btn-open" type="button" disabled>Open report in new tab</button>
-          <button id="btn-dl" type="button" disabled>Download report</button>
-        </div></div>
-      <div id="summary" class="muted">Press <b>Run analysis</b> to compute losses, moments, stresses and checks.</div>
+  <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" title="Drag to resize the input pane"></div>
+  <section class="main">
+    <nav class="tabs" role="tablist" aria-label="Views">
+      <button type="button" role="tab" class="tabbtn on" data-view="model">Model</button>
+      <button type="button" role="tab" class="tabbtn" data-view="report">Report <span id="report-flag" class="flag" hidden></span></button>
+      <span class="tabgap"></span>
+      <button type="button" role="tab" class="tabbtn" data-view="user">User manual</button>
+      <button type="button" role="tab" class="tabbtn" data-view="theory">Theory</button>
+      <button type="button" role="tab" class="tabbtn" data-view="verification">Verification</button>
+    </nav>
+
+    <div class="view" id="view-model">
+      <section class="panel">
+        <div class="panel-head"><h2>Longitudinal section</h2><span class="muted small">live preview of the tendon profile</span></div>
+        <div id="preview" class="preview"></div>
+        <div id="pinfo" class="muted small"></div>
+        <div id="msg" class="msg" hidden></div>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>Results</h2>
+          <button type="button" data-cmd="view:report" id="btn-toreport" hidden>Open full report →</button></div>
+        <div id="summary" class="muted">Press <b>Run analysis</b> (F5) to compute losses, moments, stresses and code checks.</div>
+      </section>
+      <p class="muted small hint">Hover over <span class="q">?</span> next to a field for an explanation.
+        Results must be reviewed by a qualified engineer.</p>
+    </div>
+
+    <div class="view frame" id="view-report" hidden>
+      <div class="framebar">
+        <span id="report-state" class="muted small">No report yet.</span>
+        <span class="tabgap"></span>
+        <button type="button" data-cmd="run" class="primary" id="btn-rerun" hidden>▶ Run again</button>
+        <button type="button" data-cmd="export-report" class="needs-report" disabled title="Save the report as an HTML file (Ctrl+E)">Export…</button>
+        <button type="button" data-cmd="print-report" class="needs-report" disabled title="Print the report or save it as PDF (Ctrl+P)">Print / PDF…</button>
+        <button type="button" data-cmd="open-report" class="needs-report" disabled title="Open the report in the web browser">Open in browser</button>
+      </div>
+      <div id="report-empty" class="empty">
+        <p>The report with losses, moments, stresses and code checks appears here.</p>
+        <button type="button" data-cmd="run" class="primary">▶ Run analysis</button>
+      </div>
       <iframe id="report" title="Analysis report" hidden></iframe>
-    </section>
-  </main>
+    </div>
+
+    <div class="view frame" id="view-user" hidden><iframe title="User manual" data-src="/docs/user"></iframe></div>
+    <div class="view frame" id="view-theory" hidden><iframe title="Theory manual" data-src="/docs/theory"></iframe></div>
+    <div class="view frame" id="view-verification" hidden><iframe title="Verification" data-src="/docs/verification"></iframe></div>
+  </section>
 </div>
+
+<footer class="status">
+  <span id="st-file" class="st-file" title="">Unsaved model</span>
+  <span id="st-msg" class="st-msg" role="status" aria-live="polite"></span>
+  <span id="st-engine" class="st-engine">engine ready</span>
+</footer>
+
+<div id="menu" class="menu" role="menu" hidden></div>
+<div id="modal" class="modal" hidden><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-title">
+  <h3 id="dlg-title"></h3><div id="dlg-body"></div><div id="dlg-btns" class="dlg-btns"></div></div></div>
+<div id="drop" class="drop" hidden><div>Drop the .toml model file to open it</div></div>
+<input type="file" id="file" accept=".toml,text/plain" hidden/>
 <script src="/static/app.js"></script>
 </body>
 </html>

@@ -24,10 +24,17 @@ Tolerances are never widened to make a case pass without a written reason in the
 * **Verified (v0.1):** tendon geometry, friction (both conventions), anchor set (long and short
   tendons), elongation, elastic shortening factor, EC2 relaxation equation, ACI f<sub>ps</sub>
   formulas, tendon stress limits (as implemented), load balancing, primary and secondary
-  moments (closed forms and an independent equivalent-load formulation).
-* **Not yet verified against published third-party results:** the "published" category is empty
-  in v0.1. Planned cases (CSI SAFE PT-SL-001, code_aster, FHWA, ADAPT-FELT, SOFiSTiK, and
-  cross-checks against ADAPT-Builder / RAM Concept / SAFE models) are listed at the end.
+  moments (closed forms and an independent equivalent-load formulation), and members with a
+  different section per span, including the prestress moment at the change of section (V17, V19).
+* **Verified against published third-party results** (ADAPT-PT/RC 20 verification manual):
+  the equivalent (balancing) loads of reversed parabolas, to the printed precision (V16: four
+  spans, 20 values); and a complete two-span T-beam on columns - moments from loads, prestress
+  and secondary moments, service stresses - within 1 % (V18: 26 values). The case notes of V18
+  explain where the remaining difference comes from.
+* **Not yet verified against published third-party results:** prestress losses along a real
+  tendon, and anything from other programs. Planned cases (CSI SAFE PT-SL-001, the ADAPT-PT slab
+  examples, code_aster, FHWA, ADAPT-FELT, SOFiSTiK, and cross-checks against ADAPT-Builder /
+  RAM Concept / SAFE models) are listed at the end with what each still needs.
 * **Code values** (limits, factors) are verified only in the sense that the program applies the
   value it is meant to apply. Whether that value matches the licensed code text is a separate
   question, tracked in the User manual → Code value register.

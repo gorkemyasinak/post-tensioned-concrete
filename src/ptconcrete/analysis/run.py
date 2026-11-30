@@ -87,6 +87,7 @@ class Results:
     limits: dict[str, CodeValue]
     precompression: float
     notes: list[str] = field(default_factory=list)
+    steps: list[dict] = field(default_factory=list)   # changes of section: support, centroid shift, P, moment
 
 
 def _nodes(model: Model, supports: list[float]) -> np.ndarray:
@@ -105,11 +106,21 @@ def analyse(model: Model) -> Results:
     code = get_code(model.code)
     notes: list[str] = []
     profile = build_profile(model.spans, model.support_widths)
-    props = model.section.props()
+    lay = model.lay                     # section per span; heights above its datum (lowest soffit)
+    props = lay.props[0]
     x = _nodes(model, profile.supports)
     L = profile.length
+    nsp = len(model.spans)
+    span_of_el = np.repeat(np.arange(nsp), model.elements_per_span)
+    span_of_st = np.repeat(span_of_el, 2)             # stations: both ends of every element
+    span_of_node = np.append(span_of_el, nsp - 1)     # a support node is counted with the span on its right
+    A_sp = np.array([p.A for p in lay.props])
+    I_sp = np.array([p.I for p in lay.props])
+    yc_sp = np.array([lay.centroid(i) for i in range(nsp)])    # centroid above the datum
     cgs_m = profile.y(x)
-    e = props.yb - cgs_m
+    # Eccentricity from the centroid of the LOCAL section. Where the section changes the centroid
+    # shifts, e jumps and the primary moment jumps by P x shift (theory manual section 8, V17).
+    e = yc_sp[span_of_node] - cgs_m
     theta_l = profile.angle_from_left(x)
     Ep = model.strand.Ep
     fr = model.friction
@@ -150,22 +161,23 @@ def analyse(model: Model) -> Results:
         s_fr, s_set = sig_left if sig_left else sig_right
         elong[model.stressing_end] = np.trapezoid(s_fr, x) / Ep * 1000.0
 
-    beam = ContinuousBeam(x, profile.supports, model.concrete.modulus(model.code) * 1000.0 * props.I,
-                          model.rot_springs)
-    EI = beam.EI
+    EI = model.concrete.modulus(model.code) * 1000.0 * I_sp[span_of_el]      # per element
+    beam = ContinuousBeam(x, profile.supports, EI, model.rot_springs)
     xs_mid = 0.5 * (x[1:] + x[:-1])
-    e_mid = props.yb - profile.y(xs_mid)
+    e_mid = yc_sp[span_of_el] - profile.y(xs_mid)
+    x_st = np.repeat(x, 2)[1:-1]                                              # station coordinates
+    e_st = yc_sp[span_of_st] - profile.y(x_st)
 
     def pt_moments(sigma_nodes: np.ndarray):
         P_nodes = sigma_nodes * model.Aps / 1000.0          # kN
         P_mid = np.interp(xs_mid, x, P_nodes)
         res = beam.solve(kappa0=(-P_mid * e_mid) / EI)
-        M1 = -np.interp(res.x, x, P_nodes) * np.interp(res.x, x, e)
+        M1 = -np.interp(res.x, x, P_nodes) * e_st
         return M1, res.M, res.x
 
-    sw = props.A * model.concrete.density                     # kN/m
+    sw_sp = A_sp * model.concrete.density                      # kN/m, per span
     ne = len(x) - 1
-    r_sw = beam.solve(q=np.full(ne, sw))
+    r_sw = beam.solve(q=sw_sp[span_of_el])
     xs = r_sw.x
     M_sw = r_sw.M
 
@@ -178,24 +190,23 @@ def analyse(model: Model) -> Results:
         return out
 
     # 4 elastic shortening
-    A_mm2 = props.A * 1e6
+    A_n, I_n = A_sp[span_of_node], I_sp[span_of_node]        # section at the nodes
     M1s, M2s, _ = pt_moments(s_set)
     Mn = node_avg(M1s + M2s + M_sw)
     P_set = s_set * model.Aps / 1000.0
-    sigma_c = P_set / props.A / 1000.0 - Mn * e / props.I / 1000.0   # compression +, MPa
+    sigma_c = P_set / A_n / 1000.0 - Mn * e / I_n / 1000.0   # compression +, MPa
     Eci = model.concrete.modulus(model.code, at_transfer=True)
     loss_es = elastic_shortening_loss(float(np.mean(sigma_c)), Ep, Eci, model.stressing_groups)
     s_t = s_set - loss_es
 
     # line loads
-    w = model.width if model.loads.load_unit == "kN/m2" else 1.0
-    q_sdl = model.loads.superimposed_dead * w
-    q_ll = model.loads.live * w
-    M_sdl = beam.solve(q=np.full(ne, q_sdl)).M
-    span_of_el = np.repeat(np.arange(len(model.spans)), model.elements_per_span)
+    w_sp = np.array([model.span_width(j) if model.loads.load_unit == "kN/m2" else 1.0 for j in range(nsp)])
+    q_sdl_sp = model.loads.superimposed_dead * w_sp
+    q_ll_sp = model.loads.live * w_sp
+    M_sdl = beam.solve(q=q_sdl_sp[span_of_el]).M
     ll_parts = []
-    for j in range(len(model.spans)):
-        qj = np.where(span_of_el == j, q_ll, 0.0)
+    for j in range(nsp):
+        qj = np.where(span_of_el == j, q_ll_sp[j], 0.0)
         ll_parts.append(beam.solve(q=qj).M)
     ll_parts = np.array(ll_parts)
     if model.loads.live_pattern:
@@ -215,12 +226,12 @@ def analyse(model: Model) -> Results:
         M1t, M2t, _ = pt_moments(s_t)
         Mqp = node_avg(M1t + M2t + M_sw + M_sdl + model.loads.psi2 * M_ll_all)
         P_t = s_t * model.Aps / 1000.0
-        sc_qp = float(np.mean(P_t / props.A / 1000.0 - Mqp * e / props.I / 1000.0))
+        sc_qp = float(np.mean(P_t / A_n / 1000.0 - Mqp * e / I_n / 1000.0))
         s_pi = float(np.mean(s_t))
         d_pr = ec2_relaxation_ratio(s_pi / model.strand.fpk, lt.t_hours, lt.rho1000, lt.relax_class) * s_pi
         zcp = float(np.sqrt(np.mean(e**2)))
         loss_lt = ec2_time_dependent_loss(lt.eps_cs, Ep, model.concrete.modulus(model.code), lt.phi,
-                                          sc_qp, d_pr, model.Aps / 1e6, props.A, props.I, zcp)
+                                          sc_qp, d_pr, model.Aps / 1e6, float(np.mean(A_n)), float(np.mean(I_n)), zcp)
         notes.append(f"EC2 Eq. 5.46: sigma_c,QP(avg) = {sc_qp:.2f} MPa, relaxation = {d_pr:.1f} MPa, "
                      f"z_cp(rms) = {zcp*1000:.0f} mm, phi = {lt.phi}, eps_cs = {lt.eps_cs:.2e}.")
     else:
@@ -232,7 +243,10 @@ def analyse(model: Model) -> Results:
     M1_e, M2_e, _ = pt_moments(s_eff)
 
     # 8 stresses
-    A, I, yb, yt = props.A, props.I, props.yb, props.yt
+    # section of the span each station belongs to: at a change of section both sides are checked
+    A, I = A_sp[span_of_st], I_sp[span_of_st]
+    yb = np.array([p.yb for p in lay.props])[span_of_st]
+    yt = np.array([p.yt for p in lay.props])[span_of_st]
     P_t_st = _interp_stations(xs, x, s_t) * model.Aps / 1000.0
     P_e_st = _interp_stations(xs, x, s_eff) * model.Aps / 1000.0
 
@@ -273,9 +287,22 @@ def analyse(model: Model) -> Results:
         w_bal = sum(sl.w_up * (sl.x1 - sl.x0) for sl in central) / sum(sl.x1 - sl.x0 for sl in central)
         reverse = [sl.w_up for sl in seg_loads if sl.x0 >= a - 1e-9 and sl.x1 <= b + 1e-9
                    and sl not in central and abs(sl.w_up) > 1e-9]
+        sw, q_sdl = float(sw_sp[j]), float(q_sdl_sp[j])
         span_balance.append({"span": j + 1, "w_bal": w_bal, "w_reverse": reverse, "sw": sw, "sdl": q_sdl,
-                             "pct_sw": 100.0 * w_bal / sw,
+                             "pct_sw": 100.0 * w_bal / sw if sw else float("nan"),
                              "pct_dead": 100.0 * w_bal / (sw + q_sdl) if sw + q_sdl else float("nan")})
+    # changes of section: the couple P x (shift of centroid) that the eccentricity already contains
+    steps = []
+    for k, shift in lay.steps():
+        Pk = float(np.interp(profile.supports[k], x, s_eff)) * model.Aps / 1000.0
+        steps.append({"support": k + 1, "x": profile.supports[k], "shift_mm": shift * 1000.0, "P": Pk,
+                      "moment": Pk * abs(shift)})
+    if steps:
+        notes.append("Section per span: " + ("tops" if lay.align == "top" else "soffits") + " flush. "
+                     "Eccentricity, stiffness, self weight and fibre stresses use the section of each span. "
+                     "At a change of section the centroid shifts and the primary moment jumps by P x shift: "
+                     + "; ".join(f"S{s_['support']}: {s_['shift_mm']:+.0f} mm, {s_['moment']:.0f} kN*m" for s_ in steps)
+                     + ". Stresses there are checked with both sections.")
 
     # 10 checks
     checks: list[Check] = []
@@ -295,23 +322,53 @@ def analyse(model: Model) -> Results:
         lim_c = code.concrete_stress_limits(model.concrete.fc, model.concrete.fci,
                                             model.concrete.fctm(), model.concrete.fctm(True))
 
-    def worst(arr_max, arr_min):
-        return float(np.max(arr_max)), float(xs[np.argmax(arr_max)]), float(np.min(arr_min)), float(xs[np.argmin(arr_min)])
-
-    for stt, ten_key, comp_key in ((st_transfer, "transfer_tension", "transfer_compression"),
-                                   (st_total, "service_tension", "service_compression_total"),
-                                   (st_sust, None, "service_compression_sustained")):
+    def stress_checks(stt, ten_key, comp_key, mask, where=""):
+        """Worst tension and compression of a stress state over the stations selected by mask."""
+        xm = xs[mask]
         for fib, mx, mn in (("top", stt.top_max, stt.top_min), ("bottom", stt.bot_max, stt.bot_min)):
-            tmax, xt, cmin, xc = worst(mx, mn)
+            mx, mn = mx[mask], mn[mask]
+            tmax, xt, cmin, xc = float(np.max(mx)), float(xm[np.argmax(mx)]), float(np.min(mn)), float(xm[np.argmin(mn)])
             if ten_key and tmax > 0:
                 adv = lim_c[ten_key].advisory
-                checks.append(check_max(f"{stt.name.capitalize()} tension, {fib} fibre", tmax,
+                checks.append(check_max(f"{stt.name.capitalize()} tension, {fib} fibre{where}", tmax,
                                         lim_c[ten_key], f"x = {xt:.2f} m",
                                         "Exceeding f_ctm: section cracks - crack-width check required "
                                         "(not implemented in v0.1)" if adv and tmax > lim_c[ten_key].value else ""))
-            checks.append(check_max(f"{stt.name.capitalize()} compression, {fib} fibre", cmin,
+            checks.append(check_max(f"{stt.name.capitalize()} compression, {fib} fibre{where}", cmin,
                                     lim_c[comp_key], f"x = {xc:.2f} m"))
-    precomp = float(np.mean(s_eff)) * model.Aps / 1000.0 / A / 1000.0
+
+    everywhere = np.ones(len(xs), dtype=bool)
+    # ACI Tables 24.5.3.1 / 24.5.3.2: higher transfer limits at the ends of simply supported members.
+    # The code does not define the length of an "end": it is the user's input (model.end_zone).
+    ends = np.zeros(len(xs), dtype=bool)
+    if model.code == "ACI318-19" and model.simply_supported:
+        if model.end_zone > 0:
+            ends = (xs <= xs[0] + model.end_zone + 1e-9) | (xs >= xs[-1] - model.end_zone - 1e-9)
+            notes.append(f"Transfer stresses within {model.end_zone:g} m of each end are checked against the limits "
+                         f"for ends of simply supported members (ACI 318-19 Tables 24.5.3.1 and 24.5.3.2: "
+                         f"0.70 f'ci, 0.50 sqrt(f'ci)). This length is an input: the code does not define it.")
+        else:
+            notes.append("Simply supported member: ACI 318-19 allows higher transfer stresses at the ends "
+                         "(0.70 f'ci, 0.50 sqrt(f'ci)). They are not used because the end zone length is 0 "
+                         "(Stressing - End zone).")
+    elif model.end_zone > 0:
+        notes.append("The end zone length is ignored: the higher transfer limits apply only to ACI 318-19 and to a "
+                     "simply supported member (one span, no rotational restraint).")
+    stress_checks(st_transfer, "transfer_tension", "transfer_compression", ~ends,
+                  ", away from the ends" if ends.any() else "")
+    if ends.any():
+        stress_checks(st_transfer, "transfer_tension_end", "transfer_compression_end", ends,
+                      ", simply supported end")
+    stress_checks(st_total, "service_tension", "service_compression_total", everywhere)
+    stress_checks(st_sust, None, "service_compression_sustained", everywhere)
+    if lay.prismatic:
+        precomp = float(np.mean(s_eff)) * model.Aps / 1000.0 / props.A / 1000.0
+    else:       # every span must have the minimum precompression on its own section
+        pa = [float(np.mean(s_eff[(x >= a - 1e-9) & (x <= b + 1e-9)])) * model.Aps / 1000.0 / A_sp[j] / 1000.0
+              for j, (a, b) in enumerate(zip(profile.supports[:-1], profile.supports[1:]))]
+        precomp = min(pa)
+        notes.append("Average precompression P/A per span: " + ", ".join(f"{v:.2f}" for v in pa)
+                     + " MPa; the smallest is checked.")
     pc = code.min_precompression()
     if model.member == "two-way slab":
         c = check_min("Average effective precompression P/A", precomp, pc)
@@ -334,4 +391,4 @@ def analyse(model: Model) -> Results:
     return Results(model, profile, props, x, cgs_m * 1000.0, e, theta_l, s_fr, s_set, s_t, s_eff,
                    loss_es, loss_lt, anchor_info, elong, xs, M1_e, M2_e, M2_t, M1_t, M_sw, M_sdl,
                    M_ll_max, M_ll_min, Mu_max, Mu_min, [st_transfer, st_total, st_sust],
-                   seg_loads, point_loads, span_balance, checks, limits, precomp, notes)
+                   seg_loads, point_loads, span_balance, checks, limits, precomp, notes, steps)

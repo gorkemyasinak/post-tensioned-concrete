@@ -9,8 +9,8 @@ Releases are automatic. To publish version X.Y.Z:
 3. Push to `main`.
 
 The *test-and-build-desktop* workflow then runs the tests and the verification suite, builds the
-Windows and macOS desktop applications and - because tag `vX.Y.Z` does not exist yet - creates the
-tag and the GitHub release with the notes and both zip files attached. Versions `0.x` are marked as
+Windows desktop application and - because tag `vX.Y.Z` does not exist yet - creates the
+tag and the GitHub release with the notes and the zip file attached. Versions `0.x` are marked as
 pre-releases. A push that does not change the version publishes nothing.
 
 Optional approval gate: in the repository *Settings → Environments → release*, add yourself as a

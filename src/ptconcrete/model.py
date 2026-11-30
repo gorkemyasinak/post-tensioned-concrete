@@ -12,7 +12,7 @@ from pathlib import Path
 from .geometry import SpanProfile
 from .losses.friction import Friction
 from .materials import STRANDS, Concrete, Strand
-from .section import RectangularSection, TSection
+from .section import Layout, RectangularSection, TSection, make_layout
 
 
 @dataclass
@@ -55,6 +55,24 @@ class Model:
     rot_springs: list[float] | None = None
     support_widths: list[float] | None = None   # mm, one per support (flat-top profile)
     elements_per_span: int = 120
+    end_zone: float = 0.0            # m from each end treated as "end of a simply supported member" (ACI)
+    layout: Layout | None = None     # section per span and vertical alignment (None: ``section`` everywhere)
+    cgs_refs: list[dict] | None = None   # how the CGS input was measured, per span (for the report)
+
+    @property
+    def lay(self) -> Layout:
+        """Vertical layout of the span sections. ``spans`` hold CGS heights above its datum."""
+        return self.layout or make_layout([self.section] * len(self.spans))
+
+    def span_width(self, i: int) -> float:
+        """Width of span i used to convert area loads to line loads [m]."""
+        s = self.lay.sections[i]
+        return (s.b if isinstance(s, RectangularSection) else s.bf) / 1000.0
+
+    @property
+    def simply_supported(self) -> bool:
+        """One span without rotational restraint at its supports."""
+        return len(self.spans) == 1 and not any(k and k > 0 for k in (self.rot_springs or []))
 
     @property
     def Aps(self) -> float:
@@ -75,6 +93,69 @@ def _section(d: dict):
     if t in ("t", "tsection", "t-section"):
         return TSection(bf=float(d["bf"]), hf=float(d["hf"]), bw=float(d["bw"]), h=float(d["h"]))
     raise ValueError(f"unknown section type '{t}'")
+
+
+def _span_sections(sec_d: dict, spans_d: list[dict]) -> list:
+    """Section of every span: the member section with the dimensions a span overrides."""
+    base = _section(sec_d)
+    out = []
+    for i, sp in enumerate(spans_d):
+        try:
+            if isinstance(base, RectangularSection):
+                out.append(RectangularSection(b=float(sp.get("b", base.b)), h=float(sp.get("h", base.h))))
+            else:
+                sec = TSection(bf=float(sp.get("bf", base.bf)), hf=float(sp.get("hf", base.hf)),
+                               bw=float(sp.get("bw", base.bw)), h=float(sp.get("h", base.h)))
+                sec.props()
+                out.append(sec)
+        except ValueError as exc:
+            raise ValueError(f"span {i + 1}: {exc}") from exc
+        if out[-1].h <= 0 or out[-1].props().A <= 0:
+            raise ValueError(f"span {i + 1}: section dimensions must be positive")
+    return out
+
+
+def geometry_from_dict(d: dict) -> tuple[Layout, list[SpanProfile], list[dict]]:
+    """Sections, their vertical layout and the tendon profile input, from a model dictionary.
+
+    CGS values may be measured from the soffit ("bottom") or from the top ("top") of the span they
+    belong to: ``section.cgs_from`` sets the default, ``cgs_from`` of a span overrides it for that
+    span, and ``cgs_left_from`` / ``cgs_right_from`` override it for one support value - which is
+    what is needed where the depth changes: the value is then measured from the face that is
+    flush. The returned SpanProfile objects hold heights above the datum of the layout.
+    """
+    sec_d = d["section"]
+    layout = make_layout(_span_sections(sec_d, d["spans"]), sec_d.get("align", "top"))
+    default = sec_d.get("cgs_from", "bottom")
+    vals, refs = [], []
+    for i, sp in enumerate(d["spans"]):
+        ref = sp.get("cgs_from", default)
+        r = {"left": sp.get("cgs_left_from", ref), "low": ref, "right": sp.get("cgs_right_from", ref)}
+        h = float(layout.sections[i].h)
+        soffit = max(float(sec.h) for sec in layout.sections) - h if layout.align == "top" else 0.0
+        v = {}
+        for key, how in r.items():
+            if how not in ("bottom", "top"):
+                raise ValueError(f"span {i + 1}: CGS can be measured from 'bottom' or 'top', not '{how}'")
+            raw = float(sp[f"cgs_{key}"])
+            v[key] = soffit + raw if how == "bottom" else soffit + h - raw
+        vals.append(v)
+        refs.append(r)
+    for i in range(1, len(vals)):
+        a, b = vals[i - 1]["right"], vals[i]["left"]
+        if abs(a - b) > 0.01:
+            flush = "top" if layout.align == "top" else "bottom"
+            hint = (f" The depth changes at this support: measure both values from the {flush}, which is flush "
+                    f"(cgs_right_from / cgs_left_from = \"{flush}\")."
+                    if abs(layout.soffit[i] - layout.soffit[i - 1]) > 1e-9
+                    or abs(layout.top[i] - layout.top[i - 1]) > 1e-9 else "")
+            raise ValueError(f"CGS mismatch at support {i + 1}: span {i} ends {a:.1f} mm and span {i + 1} starts "
+                             f"{b:.1f} mm above the lowest soffit.{hint}")
+        vals[i]["left"] = a
+    spans = [SpanProfile(length=float(sp["length"]), cgs_left=v["left"], cgs_low=v["low"], cgs_right=v["right"],
+                         low_at=float(sp.get("low_at", 0.5)), infl_left=float(sp.get("infl_left", 0.1)),
+                         infl_right=float(sp.get("infl_right", 0.1))) for sp, v in zip(d["spans"], vals)]
+    return layout, spans, refs
 
 
 def _strand(d: dict) -> Strand:
@@ -104,11 +185,7 @@ def model_from_dict(d: dict) -> Model:
     concrete = Concrete(fc=float(c["fc"]), fci=float(c.get("fci", c["fc"])),
                         density=float(c.get("density", 25.0)),
                         Ec=c.get("Ec"), Eci=c.get("Eci"))
-    spans = [SpanProfile(length=float(s["length"]), cgs_left=float(s["cgs_left"]),
-                         cgs_low=float(s["cgs_low"]), cgs_right=float(s["cgs_right"]),
-                         low_at=float(s.get("low_at", 0.5)),
-                         infl_left=float(s.get("infl_left", 0.1)),
-                         infl_right=float(s.get("infl_right", 0.1))) for s in d["spans"]]
+    layout, spans, cgs_refs = geometry_from_dict(d)
     lt = LongTerm(**d.get("long_term", {}))
     loads = Loads(**d.get("loads", {}))
     sup = d.get("supports", {})
@@ -118,6 +195,9 @@ def model_from_dict(d: dict) -> Model:
     widths = sup.get("width")
     if widths is not None and len(widths) != len(spans) + 1:
         raise ValueError("supports.width needs one value per support (spans + 1)")
+    end_zone = float(st.get("end_zone", 0.0) or 0.0)
+    if end_zone < 0 or (end_zone > 0 and end_zone >= 0.5 * sum(s.length for s in spans)):
+        raise ValueError("stressing.end_zone must be 0 or a length shorter than half the member")
     return Model(title=proj.get("title", "Untitled"), code=code,
                  member=proj.get("member", "two-way slab"), section=_section(d["section"]),
                  concrete=concrete, strand=strand, strand_count=int(d["strand"]["count"]),
@@ -126,7 +206,8 @@ def model_from_dict(d: dict) -> Model:
                  stressing_groups=int(st.get("groups", 1)), friction=friction, spans=spans,
                  long_term=lt, loads=loads, rot_springs=springs,
                  support_widths=[float(w) for w in widths] if widths is not None else None,
-                 elements_per_span=int(proj.get("elements_per_span", 120)))
+                 elements_per_span=int(proj.get("elements_per_span", 120)), end_zone=end_zone,
+                 layout=layout, cgs_refs=cgs_refs)
 
 
 def load_model(path: str | Path) -> Model:

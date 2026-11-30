@@ -27,11 +27,9 @@ jobs:
     needs: test
     permissions:
       contents: write   # needed to attach the zip files to a published release
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # Windows only. packaging/build_desktop.py can also build on macOS and Linux, but those builds
+    # are not produced or tested here.
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -39,13 +37,6 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install ".[desktop]" pyinstaller
       - run: python packaging/build_desktop.py
-      - name: Smoke test the packaged application (macOS)
-        if: runner.os == 'macOS'
-        timeout-minutes: 5
-        run: |
-          dist/ptconcrete.app/Contents/MacOS/ptconcrete --self-test || rc=$?
-          cat "$TMPDIR/ptconcrete_desktop.log"
-          exit ${rc:-0}
       - name: Smoke test the packaged application (Windows, files marked as downloaded)
         if: runner.os == 'Windows'
         timeout-minutes: 5
@@ -69,6 +60,18 @@ jobs:
           Mark-Downloaded
           $p = Start-Process $exe -ArgumentList "--self-test" -Wait -PassThru
           Write-Host "== With the built-in unblocking: exit code $($p.ExitCode)"
+          Get-Content $log
+          if ($p.ExitCode -ne 0) { exit 1 }
+      - name: Window test - open the real window and check that it responds (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        continue-on-error: true   # informational until it has proven stable on the hosted runners
+        shell: pwsh
+        run: |
+          # Opens the program window, changes an input, runs an analysis, clicks a menu item and
+          # closes again. Catches "the window opens but does not respond".
+          $log = Join-Path $env:TEMP "ptconcrete_desktop.log"
+          $p = Start-Process "dist/ptconcrete/ptconcrete.exe" -ArgumentList "--window-test" -Wait -PassThru
           Get-Content $log
           if ($p.ExitCode -ne 0) { exit 1 }
       - uses: actions/upload-artifact@v4

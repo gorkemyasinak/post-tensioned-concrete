@@ -63,7 +63,8 @@ class Concrete:
         """Return the concrete modulus [MPa] per the selected code family.
 
         EC2 (Table 3.1): E_cm = 22000 * (f_cm/10)^0.3 with f_cm = f_ck + 8.
-        ACI 318 (19.2.2.1, normal weight): E_c = 4700 * sqrt(f'c).
+        ACI 318-19 Eq. 19.2.2.1.b (normalweight concrete): E_c = 4700 * sqrt(f'c) in MPa
+        (57 000 sqrt(f'c) in psi) - compared with the code text.
         """
         explicit = self.Eci if at_transfer else self.Ec
         if explicit is not None:

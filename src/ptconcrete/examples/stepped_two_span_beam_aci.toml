@@ -1,0 +1,73 @@
+# ptconcrete example 3 - two-span beam with a different depth in each span (ACI 318-19)
+#
+# The second span is longer and deeper. The tops are flush (the usual case under a floor), so the
+# soffit and the centroid of span 2 are lower. CGS values are measured from the soffit of their own
+# span, except at the common support S2, where the depth changes: there the height is given as the
+# depth below the top, which is the same for both spans.
+
+[project]
+title = "Example 3 - 2-span beam with a change of depth (ACI 318-19)"
+code = "ACI318-19"
+member = "beam"
+
+[section]
+type = "rectangle"
+b = 500
+h = 700            # span 1; span 2 overrides the depth below
+align = "top"      # tops flush ("bottom" = soffits flush)
+cgs_from = "bottom"
+
+[concrete]
+fc = 40
+fci = 30
+density = 25.0
+
+[strand]
+type = "Y1860S7-15.7"
+count = 9
+
+[stressing]
+end = "both"
+sigma_jack = 0.78
+anchor_set = 6.0
+groups = 1
+
+[friction]
+convention = "ACI"
+mu = 0.19
+wobble = 0.0015
+
+[long_term]
+method = "lump_sum"
+loss = 160
+
+[loads]
+superimposed_dead = 20.0
+live = 10.0
+load_unit = "kN/m"
+psi2 = 0.3
+live_pattern = true
+
+[supports]
+width = [400, 500, 400]
+
+[[spans]]
+length = 10.0
+cgs_left = 350          # at the centroid of the 700 mm section
+cgs_low = 280
+cgs_right = 220         # below the top (see cgs_right_from)
+cgs_right_from = "top"
+low_at = 0.45
+infl_left = 0.0
+infl_right = 0.10
+
+[[spans]]
+length = 12.0
+h = 900                 # deeper span
+cgs_left = 220
+cgs_left_from = "top"
+cgs_low = 160
+cgs_right = 450         # at the centroid of the 900 mm section
+low_at = 0.52
+infl_left = 0.10
+infl_right = 0.0

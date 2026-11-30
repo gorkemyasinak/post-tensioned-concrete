@@ -143,6 +143,27 @@ routes; V15 with flat tops over the supports, showing second-order convergence o
 difference to zero). The equivalent loads of a tendon are self-equilibrated: their vertical
 resultant is zero (V15).
 
+**Members whose section changes (V17).** The formulation is unchanged if EI and the eccentricity
+are taken per element: e(x) is measured from the centroid of the *local* section. For this, all
+heights must refer to one datum, and the sections must be placed vertically against each other
+(for example tops flush: a deeper section then has its soffit and its centroid lower).
+Where the section steps, the centroid moves by Δc and the eccentricity of a continuous tendon
+jumps by the same amount, so the primary moment jumps by
+
+ΔM<sub>1</sub> = P·Δc
+
+In the equivalent-load picture this is a concentrated couple P·Δc at every change of section,
+in addition to the loads of section 7 (the axial force P travels along the centroidal axis, which
+is offset at the step) - the "extended load balancing" of Aalami. The imposed-curvature method
+contains it automatically. V17 checks both statements: in a statically determinate stepped member
+the prestress moment jumps by exactly P·Δc, and in a continuous one the imposed-curvature result
+agrees with the equivalent loads plus the couple; without the couple the two differ by a third of
+the peak moment. Three more things change in such a member: the stiffness ratio of the spans
+(and with it the secondary moments and the moments from loads), the self weight per span, and the
+fibre stresses, which use A, I, y<sub>t</sub> and y<sub>b</sub> of the local section - at a step both sections
+have to be checked, each with its own moment and the common force. A section can be given per span
+(user manual, *Different section per span*); V19 checks the complete analysis of such a model.
+
 **Classical results reproduced:** two equal spans with a straight tendon at constant e:
 M<sub>2</sub> = 1.5Pe at the middle support (V10); two equal spans with a parabolic tendon at the centroid
 over all supports: M<sub>2</sub> = Pa at the middle support, although M<sub>1</sub> = 0 there (V11).

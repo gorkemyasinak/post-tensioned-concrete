@@ -21,6 +21,14 @@ the profile and handles kinks, end eccentricities and variable P(x) automaticall
 Element equivalent nodal load for a uniform imposed curvature kappa0 on an
 element:  f = EI * kappa0 * [0, -1, 0, +1]   (DOFs: v1, theta1, v2, theta2).
 
+Members whose cross-section changes along the length (EI given per element): the same
+formulation holds with EI(x) and with the eccentricity e(x) measured from the centroid of
+the LOCAL section. Where the section steps, e(x) jumps by the shift of the centroid, so the
+primary moment jumps by P times that shift. In the equivalent-load picture this is the
+concentrated couple P * (shift of centroid) that has to be added at every change of section
+("extended load balancing"); the imposed-curvature formulation includes it automatically
+(verification case V17).
+
 Conventions: v upward, theta = dv/dx, sagging moment positive, distributed
 load q positive DOWNWARD.
 """
@@ -40,20 +48,30 @@ class BeamResult:
 
 
 class ContinuousBeam:
-    """Prismatic continuous beam on vertical supports, with optional rotational springs.
+    """Continuous beam on vertical supports, with optional rotational springs.
 
     Args:
         nodes: Node coordinates [m], strictly increasing (must include all support positions).
         supports: Support coordinates [m] (each must coincide with a node).
-        EI: Flexural stiffness [kN*m^2].
+        EI: Flexural stiffness [kN*m^2]: one value (prismatic member) or one value per element
+            (len(nodes) - 1) for a member whose section changes along its length.
         rot_springs: Optional rotational stiffness per support [kN*m/rad] (column restraint).
             Use a very large value (e.g. 1e12) for a fully fixed end.
     """
 
-    def __init__(self, nodes: np.ndarray, supports: list[float], EI: float,
+    def __init__(self, nodes: np.ndarray, supports: list[float], EI: float | np.ndarray,
                  rot_springs: list[float] | None = None):
         self.nodes = np.asarray(nodes, dtype=float)
-        self.EI = float(EI)
+        ne = len(self.nodes) - 1
+        if np.ndim(EI) == 0:
+            self.EI = float(EI)                      # prismatic: kept as a number for callers
+            self.EI_e = np.full(ne, float(EI))
+        else:
+            self.EI = self.EI_e = np.asarray(EI, dtype=float)
+            if self.EI_e.shape != (ne,):
+                raise ValueError("EI needs one value per element (len(nodes) - 1)")
+        if np.any(self.EI_e <= 0):
+            raise ValueError("EI must be positive")
         self.support_nodes = [int(np.argmin(np.abs(self.nodes - s))) for s in supports]
         for s, n in zip(supports, self.support_nodes):
             if abs(self.nodes[n] - s) > 1e-9:
@@ -75,7 +93,7 @@ class ContinuousBeam:
         for i in range(n - 1):
             L = self.nodes[i + 1] - self.nodes[i]
             dofs = [2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 3]
-            K[np.ix_(dofs, dofs)] += self._ke(self.EI, L)
+            K[np.ix_(dofs, dofs)] += self._ke(self.EI_e[i], L)
         for node, k in zip(self.support_nodes, self.rot_springs):
             K[2 * node + 1, 2 * node + 1] += k
         return K
@@ -98,7 +116,7 @@ class ContinuousBeam:
         for i in range(ne):
             L = self.nodes[i + 1] - self.nodes[i]
             fe = (np.array([-q[i] * L / 2, -q[i] * L * L / 12, -q[i] * L / 2, q[i] * L * L / 12])
-                  + self.EI * k0[i] * np.array([0.0, -1.0, 0.0, 1.0]))
+                  + self.EI_e[i] * k0[i] * np.array([0.0, -1.0, 0.0, 1.0]))
             fe_all.append(fe)
             F[2 * i:2 * i + 4] += fe
         if nodal is not None:
@@ -111,7 +129,7 @@ class ContinuousBeam:
         for i in range(ne):
             L = self.nodes[i + 1] - self.nodes[i]
             de = d[2 * i:2 * i + 4]
-            end = self._ke(self.EI, L) @ de - fe_all[i]
+            end = self._ke(self.EI_e[i], L) @ de - fe_all[i]
             xs += [self.nodes[i], self.nodes[i + 1]]
             Ms += [-end[1], end[3]]
         R = self._K @ d - F

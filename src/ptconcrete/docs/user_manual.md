@@ -1,6 +1,6 @@
 # ptconcrete - User manual
 
-**Version 0.1.1 (development preview).** ptconcrete analyses post-tensioned (PT) concrete members
+**Version 0.2.0 (development preview).** ptconcrete analyses post-tensioned (PT) concrete members
 along their length: it builds the tendon profile from CGS heights, computes prestress losses,
 primary and secondary (hyperstatic) moments, equivalent (balancing) loads, fibre stresses, and
 checks them against ACI 318-19 or EN 1992-1-1:2004 limits. Every result is shown in a
@@ -8,9 +8,10 @@ self-contained HTML report that also contains this manual, the theory manual and
 verification results.
 
 > **Important.** ptconcrete is an engineering aid, not a substitute for engineering judgement.
-> Results must be reviewed by a qualified engineer. In version 0.1 **all code values are marked
-> "unverified"**: they were implemented from secondary sources and have not yet been checked
-> against the licensed code texts (see [Code value register](#code-value-register)).
+> Results must be reviewed by a qualified engineer. The **ACI 318-19 and EN 1992-1-1:2004 values
+> have been checked against the code texts**. A few values could not be confirmed and are still
+> marked "unverified", and the EN 1992-1-1 values are the *recommended* ones - the National Annex
+> in force may differ (see [Code value register](#code-value-register)).
 
 ## Contents
 
@@ -42,26 +43,35 @@ Open `slab.html` in any browser. No internet connection is needed.
 
 ### Desktop application (recommended)
 
-A stand-alone program that needs **no Python installation**. It opens the same interface as
-`ptconcrete gui` in its own window and runs the same calculation engine.
+A stand-alone program that needs **no Python installation**. It has its own window with a
+menu bar, native Open / Save dialogs and keyboard shortcuts, and runs the same calculation
+engine as the command line (see [Graphical user interface](#graphical-user-interface)).
 
-1. Download `ptconcrete-windows.zip` (or `ptconcrete-macos.zip`) from the *Releases* page of the
-   GitHub repository and unzip it. (Development builds are also available for 90 days under
-   *Actions* → *test-and-build-desktop* → run → *Artifacts*.)
-2. **Windows:** open the `ptconcrete` folder and double-click `ptconcrete.exe`
-   (tip: right-click → *Send to* → *Desktop (create shortcut)*).
-   **macOS:** double-click `ptconcrete.app` (first time: right-click → *Open*).
+The packaged program is built for **Windows** only; on macOS and Linux use
+[Running from the source code](#running-from-the-source-code-python-installed).
+
+1. Download `ptconcrete-windows.zip` from the *Releases* page of the GitHub repository and unzip
+   it. (Development builds are also available for 90 days under *Actions* →
+   *test-and-build-desktop* → run → *Artifacts*.)
+2. Open the `ptconcrete` folder and double-click `ptconcrete.exe`
+   (tip: right-click → *Send to* → *Desktop (create shortcut)*). Keep the `_internal` folder next
+   to it.
 3. The program is not code-signed yet, so Windows SmartScreen may show "Windows protected your
-   PC": click *More info* → *Run anyway*. macOS Gatekeeper behaves similarly.
+   PC": click *More info* → *Run anyway*.
 
-If the program window cannot be opened on your computer, ptconcrete opens in your web browser
-instead and shows a small control window (close it to stop the program); technical details are
-written to `ptconcrete_desktop.log` in your temporary folder (`%TEMP%` on Windows).
-`ptconcrete.exe --self-test` checks the installation and writes the result to the same file.
+A model file can be opened directly: `ptconcrete.exe model.toml`, or right-click a `.toml` file →
+*Open with* → `ptconcrete.exe`.
 
-In the desktop application *Save TOML* and *Download report* open a native "Save as" dialog,
-and *Open report in new tab* opens the report in your default browser. On Windows the window
-uses Microsoft Edge WebView2, which is part of Windows 10 and 11.
+On Windows the window uses Microsoft Edge WebView2, which is part of Windows 11 and of
+up-to-date Windows 10. If the program window cannot be opened on your computer (for example
+because WebView2 is missing), ptconcrete opens in your web browser instead and shows a small
+control window that states the reason (close it to stop the program).
+
+Technical details are written to `ptconcrete_desktop.log` in your temporary folder (`%TEMP%` on
+Windows; the path is shown under *Help → About*). Two checks write their result to that file:
+`ptconcrete.exe --self-test` checks the installation without opening a window, and
+`ptconcrete.exe --window-test` opens the window, changes an input, runs an analysis and closes
+again - use it if the window opens but does not react.
 
 To build it yourself: `pip install ".[desktop]" pyinstaller` and `python packaging/build_desktop.py`
 on the target operating system (`ptconcrete-desktop` starts it without packaging).
@@ -89,22 +99,48 @@ If something goes wrong, delete the `.venv` folder and start again.
 
 ## Graphical user interface
 
-`ptconcrete gui` starts a small local server (address `http://127.0.0.1:8765`, reachable only
-from your own computer) and opens the browser. Everything is calculated by the same engine as
-the command line, so GUI results are covered by the same verification suite.
+The desktop application and `ptconcrete gui` show the same interface. `ptconcrete gui` starts a
+small local server (address `http://127.0.0.1:8765`, reachable only from your own computer) and
+opens it in the browser; the desktop application shows it in its own window. Everything is
+calculated by the same engine as the command line, so results are covered by the same
+verification suite.
 
 | Area | What it does |
 |---|---|
-| **Toolbar** | *Load example*, *New* (simple template), *Open…* a `.toml` file, *Save TOML*, *Run analysis*, light/dark theme |
-| **Input panel (left)** | One group per input block. The **?** next to each field explains it. Fields that do not apply (e.g. T-section dimensions for a rectangle) are hidden |
-| **Supports table** | One row per support: CGS at the support, support width (flat-top profile) and rotational stiffness. Because the support CGS is entered once, adjacent spans can never disagree |
+| **Menu bar** (desktop) | *File* (New, Open, Open example, Save, Save as, Export report, Print, Exit), *Analysis*, *View*, *Help*. Every item is also a toolbar button or a keyboard shortcut |
+| **Toolbar** | *New* (simple template), *Open…* a `.toml` file, **▾** recent files and examples, *Save*, *Save as…*, *Run analysis*, shortcuts list, light/dark theme |
+| **Input pane (left)** | One group per input block; click a group title to fold it. The **?** next to each field explains it. Fields that do not apply (e.g. T-section dimensions for a rectangle) are hidden. Drag the right edge of the pane to resize it (double-click: default width) |
+| **Section group** | Section type and dimensions; *CGS measured from* (soffit or top); *Different section per span* opens a table with the dimensions of every span and the alignment (tops or soffits flush) |
+| **Supports table** | One row per support: CGS at the support, support width (flat-top profile) and rotational stiffness. Because the support CGS is entered once, adjacent spans can never disagree. With different sections per span a *from* column shows where each height is measured from; ⇅ marks a support where the depth changes |
 | **Spans table** | Length, CGS at the low point, low-point position and inflection distances. *+ Add span* copies the last span; × removes a span |
-| **Longitudinal section** | Redrawn automatically 0.25 s after every change. Hover to read CGS and eccentricity. Geometry errors (e.g. an inflection point beyond the low point) and CGS values outside the section are shown below the drawing |
-| **Results** | Summary cards and the full report (same as `ptconcrete run`) inside the page; *Open report in new tab* and *Download report* |
+| **Model tab** | *Longitudinal section*: redrawn automatically 0.25 s after every change; hover to read CGS and eccentricity. Geometry errors (e.g. an inflection point beyond the low point) and CGS values outside the section are shown below the drawing. *Results*: summary cards and the checks that are not satisfied |
+| **Report tab** | The full report (same as `ptconcrete run`) with *Export…* (HTML file), *Print / PDF…* and *Open in browser*. The dot on the tab is green (all checks pass), red (failing checks) or yellow (out of date) |
+| **User manual, Theory, Verification tabs** | This manual, the theory manual and the verification results, inside the program |
+| **Status bar** | Model file and "modified" mark, the last action, and whether the calculation engine answers |
 
-The last model is remembered by the browser. Use *Save TOML* to keep a model permanently; the
-file can be re-opened in the GUI or run with `ptconcrete run`. Options: `ptconcrete gui --port 9000`,
-`--no-browser`.
+**Results can be out of date.** After any change to the model, the summary and the report still
+show the previous analysis; both are then marked with a warning until you run the analysis again.
+
+**Files.** A model is a `.toml` text file. *Save* writes to the file the model was opened from;
+*Save as…* asks for a name. The title bar shows the file name and ● when there are unsaved
+changes; *New*, *Open* and closing the window ask before discarding them. A `.toml` file can also
+be dragged onto the window. The program continues with the last model (including unsaved
+changes) when it is started again. In the browser, *Save* downloads the file and *Open…* uploads
+one; the last model is remembered by the browser.
+
+| Shortcut | Action |
+|---|---|
+| F5 (or Ctrl+Enter) | Run the analysis |
+| Ctrl+N, Ctrl+O | New model, open a model file |
+| Ctrl+S, Ctrl+Shift+S | Save, save as |
+| Ctrl+E, Ctrl+P | Export the report, print it / save it as PDF |
+| Ctrl+1 … Ctrl+5 | Model, Report, User manual, Theory, Verification |
+| F1 | User manual |
+| Ctrl + mouse wheel | Zoom |
+
+The desktop application stores its settings (recent files, last session, theme, window size) in
+`settings.json` in `%APPDATA%\ptconcrete` (macOS: `~/Library/Application Support/ptconcrete`);
+deleting that file resets the program. Options of `ptconcrete gui`: `--port 9000`, `--no-browser`.
 
 ## Workflow
 
@@ -150,9 +186,12 @@ examples are bundled: list them with `ptconcrete example`, print one with
 |---|---|
 | `type = "rectangle"` with `b`, `h` | Rectangle, mm. For a slab design strip, `b` is the strip width |
 | `type = "T"` with `bf`, `hf`, `bw`, `h` | T-section with the flange at the top, mm |
+| `align` | `"top"` (default) or `"bottom"`: how spans of different depth sit against each other - tops flush or soffits flush. Only matters if spans override dimensions |
+| `cgs_from` | `"bottom"` (default) or `"top"`: CGS values are heights above the soffit, or depths below the top, of the span they belong to |
 
 Gross concrete properties are used (strands are not transformed). The section is constant
-along the member in version 0.1.
+within a span; consecutive spans can have different dimensions (see
+[Different section per span](#different-section-per-span)).
 
 ### `[concrete]`
 
@@ -181,6 +220,7 @@ All strands are treated as one resultant tendon with the CGS profile.
 | `sigma_jack` | 0.80 | ≤ 1.0: ratio of f<sub>pk</sub>; > 1.0: stress in MPa |
 | `anchor_set` | 6 | Wedge draw-in, mm |
 | `groups` | 1 | Number of sequential stressing groups (elastic shortening, factor (N-1)/2N) |
+| `end_zone` | 0 | ACI 318-19, single span without rotational restraint only: length in m from each end where the transfer limits for *ends of simply supported members* are used (0.70 f'<sub>ci</sub>, 0.50√f'<sub>ci</sub>). The code does not define this length, so it is your decision; 0 uses the general limits everywhere |
 
 ### `[friction]`
 
@@ -232,8 +272,11 @@ Self weight is always included (A × density).
 | `low_at` | 0.5 | Low point position as a fraction of the span from the left support |
 | `infl_left` | 0.1 | Inflection point distance from the left support as a fraction of the span; **0 = simple parabola** (no reverse curvature) |
 | `infl_right` | 0.1 | Same, from the right support |
+| `b`, `h` (rectangle) or `bf`, `hf`, `bw`, `h` (T) | from `[section]` | Dimensions of this span where they differ from `[section]`, mm |
+| `cgs_from` | from `[section]` | `"bottom"` or `"top"` for the three CGS values of this span |
+| `cgs_left_from`, `cgs_right_from` | `cgs_from` | Reference of one support value only - needed where the depth changes |
 
-`cgs_right` of a span must equal `cgs_left` of the next span.
+`cgs_right` of a span and `cgs_left` of the next span describe the same point and must agree.
 
 ### `[supports]` (optional)
 
@@ -267,6 +310,54 @@ Per span you give three heights and three positions:
   centroid and enters the span with a slope.
 * Typical slab values: CGS at interior supports = h - cover - strand radius
   (about h - 30 mm), at the low point about 30-40 mm, inflection points at 0.05-0.10 L.
+
+### Different section per span
+
+Consecutive spans can have different dimensions, for example beams of different depth. Give the
+dimensions that differ in the `[[spans]]` block (or tick *Different section per span* in the
+Section group of the interface and fill the table). The section type is the same for all spans.
+
+* **Alignment.** `align = "top"` (default): the top surface is continuous and a deeper span hangs
+  lower - the usual case under a floor. `align = "bottom"`: the soffits are level.
+* **Where CGS is measured from.** Each value is above the soffit or below the top of *its own*
+  span (`cgs_from`). At a support where the depth changes the two soffits are at different levels,
+  so one tendon point would need two different "above soffit" numbers. Give it instead from the
+  face that is flush: with tops flush, as the depth below the top from both sides
+  (`cgs_right_from = "top"` in the span on the left, `cgs_left_from = "top"` in the span on the
+  right). The interface does this by itself: the support is marked ⇅ in the supports table, its
+  reference switches to the flush face and the number is converted so the tendon does not move.
+* **What the program does with it.** Stiffness, self weight, eccentricity and fibre stresses use
+  the section of each span. At the change of section the centroid shifts by Δc and the primary
+  moment jumps by P·Δc; this is included in the prestress moments (theory manual, section 8) and
+  listed in the report under *Changes of section*. Stresses at that support are checked with
+  both sections. The minimum average precompression is checked for every span.
+* The change is at the support centreline. A change within a span (drop panel, haunch) is not
+  available.
+
+```toml
+[section]
+type = "rectangle"
+b = 500
+h = 700            # span 1
+align = "top"
+
+[[spans]]
+length = 10.0
+cgs_left = 350
+cgs_low = 280
+cgs_right = 220          # depth below the top at the common support
+cgs_right_from = "top"
+
+[[spans]]
+length = 12.0
+h = 900                  # deeper span
+cgs_left = 220
+cgs_left_from = "top"
+cgs_low = 160
+cgs_right = 450
+```
+
+This is the bundled example `stepped_two_span_beam_aci`.
 
 ### Flat top over the support width
 
@@ -342,32 +433,68 @@ zone, minimum bonded reinforcement, fire, seismic provisions.
 
 ## Code value register
 
-Every numerical code value used by the program, with its status. **All values are currently
-"unverified".** Before relying on results, check each line against the licensed code text and
-the National Annex in force (for Turkey: TS EN 1992-1-1 and its National Annex, TS 500, TBDY 2018).
+Every numerical code value used by the program, with its status.
+
+* **checked** - compared on 2026-11-30 with the code text: ACI 318-19 (inch-pound edition;
+  coefficients that depend on the unit system were compared with the SI-metric column of the
+  code's own table of equivalent equations) and EN 1992-1-1:2004 (English version incorporating
+  the corrigenda of 2008 and 2010).
+* **unverified** - implemented from secondary sources and not yet compared with the code text.
+* The EN 1992-1-1 values are the **recommended** values. Most are Nationally Determined
+  Parameters: check the National Annex in force (for Turkey: TS EN 1992-1-1 and its National
+  Annex, TS 500, TBDY 2018). That was not checked.
+
+"Checked" means the number and the clause agree with the text. It does not mean the program
+applies every condition of the clause: the simplifications are listed below the table.
 
 | Code | Value | Clause (as implemented) | Status |
 |---|---|---|---|
-| ACI 318-19 | Jacking ≤ min(0.94 f<sub>py</sub>, 0.80 f<sub>pu</sub>) | Table 20.3.2.5.1 | unverified |
-| ACI 318-19 | After transfer at anchorages ≤ 0.70 f<sub>pu</sub> | Table 20.3.2.5.1 | unverified |
-| ACI 318-19 | Transfer compression 0.60 f'<sub>ci</sub> | Table 24.5.3.1 | unverified |
-| ACI 318-19 | Transfer tension 0.25√f'<sub>ci</sub> | Table 24.5.3.2 | unverified |
-| ACI 318-19 | Service compression 0.45 f'c (sustained), 0.60 f'c (total) | Table 24.5.4.1 | unverified |
-| ACI 318-19 | Two-way slab service tension 0.5√f'c | 8.3.4.1 / 24.5.2.1 | unverified |
-| ACI 318-19 | Class U tension limit 0.62√f'c | Table 24.5.2.1 | unverified |
-| ACI 318-19 | Minimum average precompression 0.9 MPa | 8.6.2.1 | unverified |
-| ACI 318-19 | f<sub>ps</sub> unbonded (span/depth ≤ 35 and > 35) | Table 20.3.2.4.1 | unverified |
-| ACI 318-19 | f<sub>ps</sub> bonded, γ<sub>p</sub>, β<sub>1</sub> | 20.3.2.3.1, 22.2.2.4.3 | unverified |
-| ACI 318-19 | Load factors 1.2D + 1.6L, secondary moment 1.0 | 5.3.1, 5.3.11 | unverified |
-| EC2-2004 | σ<sub>p,max</sub> = min(0.8 f<sub>pk</sub>, 0.9 f<sub>p0.1k</sub>) | 5.10.2.1 | unverified |
-| EC2-2004 | σ<sub>pm0</sub> = min(0.75 f<sub>pk</sub>, 0.85 f<sub>p0.1k</sub>) | 5.10.3(2) | unverified |
-| EC2-2004 | Transfer compression 0.6 f<sub>ck</sub>(t) | 5.10.2.2(5) | unverified |
-| EC2-2004 | Service compression 0.6 f<sub>ck</sub> (characteristic), 0.45 f<sub>ck</sub> (quasi-permanent) | 7.2(2), 7.2(3) | unverified |
-| EC2-2004 | Friction Eq. 5.45, elastic shortening Eq. 5.44 | 5.10.5 | unverified |
-| EC2-2004 | Time-dependent losses Eq. 5.46 | 5.10.6 | unverified |
-| EC2-2004 | Relaxation Eqs. 3.28-3.30 | 3.3.2 | unverified |
-| EC2-2004 | E<sub>cm</sub>, f<sub>ctm</sub> | Table 3.1 | unverified |
-| EN 1990 | Load factors 1.35G + 1.5Q; γ<sub>P</sub> = 1.0 | Eq. 6.10; EC2 2.4.2.2 | unverified |
+| ACI 318-19 | Jacking ≤ min(0.94 f<sub>py</sub>, 0.80 f<sub>pu</sub>) | Table 20.3.2.5.1 | checked |
+| ACI 318-19 | After transfer at anchorages and couplers ≤ 0.70 f<sub>pu</sub> | Table 20.3.2.5.1 | checked |
+| ACI 318-19 | Transfer compression 0.60 f'<sub>ci</sub> | Table 24.5.3.1 | checked |
+| ACI 318-19 | Transfer tension 0.25√f'<sub>ci</sub> | Table 24.5.3.2 | checked |
+| ACI 318-19 | At ends of simply supported members: transfer compression 0.70 f'<sub>ci</sub>, tension 0.50√f'<sub>ci</sub> | Tables 24.5.3.1, 24.5.3.2 | checked; used only within `end_zone` |
+| ACI 318-19 | Service compression 0.45 f'c (sustained), 0.60 f'c (total) | Table 24.5.4.1 | checked |
+| ACI 318-19 | Two-way slab service tension 0.5√f'c | 8.3.4.1 / Table 24.5.2.1 | checked |
+| ACI 318-19 | Class U tension limit 0.62√f'c | Table 24.5.2.1 | checked |
+| ACI 318-19 | Minimum average precompression 0.9 MPa | 8.6.2.1 | **unverified** - the checked text gives 125 psi (0.86 MPa); 0.9 MPa is the SI edition's value |
+| ACI 318-19 | f<sub>ps</sub> unbonded (ℓ<sub>n</sub>/h ≤ 35 and > 35) | Table 20.3.2.4.1 | checked (not used in a check yet) |
+| ACI 318-19 | f<sub>ps</sub> bonded, γ<sub>p</sub> | Eq. 20.3.2.3.1, Table 20.3.2.3.1 | checked (not used in a check yet) |
+| ACI 318-19 | β<sub>1</sub> = 0.85 − 0.05(f'c − 28)/7, between 0.85 and 0.65 | Table 22.2.2.4.3 | line checked; SI bounds 28 / 55 MPa **unverified** (text: 4000 / 8000 psi) |
+| ACI 318-19 | E<sub>c</sub> = 4700√f'c (normalweight concrete) | Eq. 19.2.2.1.b | checked |
+| ACI 318-19 | Load factors 1.2D + 1.6L, secondary moment 1.0 | Eq. 5.3.1b, 5.3.11 | checked |
+| EC2-2004 | σ<sub>p,max</sub> = min(0.8 f<sub>pk</sub>, 0.9 f<sub>p0.1k</sub>) | 5.10.2.1(1), Eq. 5.41 | checked |
+| EC2-2004 | σ<sub>pm0</sub> = min(0.75 f<sub>pk</sub>, 0.85 f<sub>p0.1k</sub>) | 5.10.3(2), Eq. 5.43 | checked |
+| EC2-2004 | Transfer compression 0.6 f<sub>ck</sub>(t) | 5.10.2.2(5), Eq. 5.42 | checked |
+| EC2-2004 | Service compression 0.6 f<sub>ck</sub> (characteristic), 0.45 f<sub>ck</sub> (quasi-permanent) | 7.2(2), 7.2(3) | checked |
+| EC2-2004 | Tension reference f<sub>ctm</sub> (section taken as uncracked below it; advisory) | 7.1(2) | checked; at transfer the Table 3.1 expression is used with f<sub>ck</sub>(t), not f<sub>ctm</sub>(t) of 3.1.2(9): **unverified** |
+| EC2-2004 | Δσ<sub>p,ULS</sub> = 100 MPa for unbonded tendons | 5.10.8(2) | checked (not used in a check yet) |
+| EC2-2004 | Friction Eq. 5.45, elastic shortening Eq. 5.44 with j = (n−1)/2n | 5.10.5.1, 5.10.5.2 | checked |
+| EC2-2004 | Time-dependent losses Eq. 5.46 | 5.10.6(2) | checked |
+| EC2-2004 | Relaxation Eqs. 3.28-3.30, μ = σ<sub>pi</sub>/f<sub>pk</sub>, final value at 500 000 h | 3.3.2(7), (8) | checked |
+| EC2-2004 | E<sub>cm</sub> = 22(f<sub>cm</sub>/10)<sup>0.3</sup> GPa, f<sub>cm</sub> = f<sub>ck</sub> + 8, f<sub>ctm</sub> | Table 3.1 | checked |
+| EN 1990 | Load factors 1.35G + 1.5Q | Eq. 6.10 | **unverified** (EN 1990 was not available) |
+| EC2-2004 | γ<sub>P,fav</sub> = 1.0 | 2.4.2.2(1) | checked |
+| TR43 | Minimum average precompression 0.7 MPa (advisory, EC2 members) | Concrete Society TR43 | **unverified** guidance, not a code value |
+
+Where the program is simpler than the ACI 318-19 text (on the safe side unless noted):
+
+* **Ends of simply supported members.** Tables 24.5.3.1 and 24.5.3.2 allow higher transfer
+  stresses there (0.70 f'<sub>ci</sub> in compression, 0.50√f'<sub>ci</sub> in tension), but the code does not say
+  how long an "end" is. The program uses these limits only within the length you enter as
+  `end_zone` under `[stressing]` (*Stressing → End zone* in the interface), and only for a single
+  span without rotational restraint. With the default 0 the general limits (0.60 f'<sub>ci</sub>,
+  0.25√f'<sub>ci</sub>) apply everywhere, and the report says so.
+* **Bonded reinforcement at transfer.** 24.5.3.2.1 allows the transfer tension limits to be exceeded
+  if additional bonded reinforcement resists the whole tensile force. The program does not design
+  that reinforcement; a failing transfer tension check means it is needed.
+* **Beams** are checked as Class U. A beam above 0.62√f'c is not necessarily inadequate: it is
+  Class T (up to 1.0√f'c) or Class C, which bring deflection and crack-control requirements the
+  program does not check.
+* **Jacking force.** The table also limits jacking to the maximum force recommended by the
+  anchorage supplier; that value is not an input and is not checked.
+* **Load combinations.** Only Eq. 5.3.1b without the roof / snow / rain term is formed; 1.4D
+  (Eq. 5.3.1a) is not. This is not on the safe side for members with very little live load.
 
 When a value is verified, its `verified` flag in `src/ptconcrete/codes/` is set to `True`, the
 clause reference is corrected if needed, and this table is updated.
@@ -377,7 +504,8 @@ clause reference is corrected if needed, and this table is updated.
 **Assumptions in v0.1**
 
 * One resultant tendon per member (all strands follow the same CGS profile).
-* Prismatic member, gross uncracked section, linear elastic analysis.
+* Section constant within a span (it may differ from span to span), gross uncracked section,
+  linear elastic analysis.
 * Supports are points at their centrelines for the frame analysis (pins or rotational springs);
   the support width only shapes the tendon profile. No cantilevers yet.
 * Tendon length taken as the horizontal projection (error < 0.1 % for usual drapes).
@@ -390,8 +518,8 @@ clause reference is corrected if needed, and this table is updated.
 
 1. Flexural strength (bonded/unbonded, with mild reinforcement) and minimum bonded reinforcement.
 2. One-way shear (V<sub>ci</sub>/V<sub>cw</sub>; EC2 6.2.2/6.2.3) and punching shear for flat plates.
-3. Further profile types (harped, straight length at anchorages), cantilevers, variable
-   sections, multiple tendons, plan (horizontal) curvature.
+3. Further profile types (harped, straight length at anchorages), cantilevers, changes of
+   section within a span (drop panels, haunches), multiple tendons, plan (horizontal) curvature.
 4. Deflection (immediate and long-term) and crack width.
 5. Verification of all code values against licensed texts; National Annex parameters
    (Turkish NA); EN 1992-1-1:2023 and ACI 318-25 modules.
@@ -422,6 +550,8 @@ print(res.precompression, res.loss_lt)
 
 | Message | Cause / remedy |
 |---|---|
+| The desktop window opens but does not react | Update to v0.2.0 or later (earlier versions could stop responding right after start). If it still happens, run `ptconcrete.exe --window-test` and look at `ptconcrete_desktop.log` in `%TEMP%` |
+| "engine not responding" in the status bar | The calculation engine inside the program has stopped: close ptconcrete and start it again (the last model is restored) |
 | `CGS mismatch at support n` | `cgs_right` of a span differs from `cgs_left` of the next span |
 | `infl_left must be smaller than low_at` | The inflection point must lie between the support and the low point |
 | `friction coefficients must be >= 0` / `convention must be 'EC2' or 'ACI'` | Check the `[friction]` block |
