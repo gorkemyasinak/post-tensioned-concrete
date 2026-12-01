@@ -142,12 +142,12 @@ def rebar_chart(chart_id: str, x, faces: list[dict], labels: list[dict], support
     """Resultant reinforcement drawn on the member: top bars above the member line, bottom bars below.
 
     faces: dicts with name, sign (+1 above, -1 below), required, provided and governs (arrays over
-    the stations; governs: 0 nothing, 1 strength, 2 cracking rule, 3 minimum). The required curve
+    the stations; governs: 0 nothing, 1 strength, 2 cracking rule, 3 minimum, 4 transfer). The required curve
     is a line in the colour of what governs it (no fill). labels: dicts with x, y (signed) and
     text, placed at the critical section of every region.
     """
     kinds = {1: ("governed by strength", 1), 2: ("governed by the cracking rule", 5),
-             3: ("governed by the minimum reinforcement", 4)}
+             3: ("governed by the minimum reinforcement", 4), 4: ("governed by the tension at transfer", 6)}
     x = np.asarray(x, float)
     ys_all = np.concatenate([f["sign"] * np.asarray(f[k], float) for f in faces for k in ("required", "provided")]
                             + [np.array([lab["y"] for lab in labels] + [0.0])])

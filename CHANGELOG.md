@@ -3,6 +3,61 @@
 One section per released version (`## vX.Y.Z`). The section of the version in
 `pyproject.toml` becomes the GitHub release notes automatically.
 
+## v0.4.0 - unreleased - equivalent frame
+
+### Added
+
+* **Columns** as input (`[supports] column_c2`, `column_below`, `column_above`, `column_far_end`,
+  `column_Ec`; *Columns* in the interface): the supports are restrained by the columns above and
+  below them and the member is analysed as an **equivalent frame** for gravity loads.
+  * Column stiffness from the section and the clear length, rigid between the axis of the member
+    and its face.
+  * ACI two-way slabs: torsional members and the equivalent column (`frame = "interior"` or
+    `"edge"`, `transverse_span`, `torsional_member`); beams and EC2 models use the columns
+    directly.
+  * The member is stiffened between the centre and the face of a column (`rigid_joint`).
+* The **Moments** tab lists the stiffness of every support and the moments its columns take
+  (dead, live envelope, secondary, factored; split between the lower and the upper column).
+* **Design at the faces of the columns:** at supports with columns the stress checks, the
+  flexural strength and the required reinforcement use the section at the face of the column
+  (ACI 318-19 7.4.2.1 / 8.4.2.1 / 9.4.2.1, not farther than 0.175 ℓ<sub>1</sub>; EN 1992-1-1 5.3.2.2(3)).
+  Supports without columns are checked at their centrelines as before.
+* **Bars for the tension at transfer (ACI 318-19 24.5.3.2.1):** where the transfer tension limit
+  is exceeded the program works out the bonded bars for the whole tensile force (0.6 f<sub>y</sub> ≤
+  207 MPa), checks the bars of the input against them and shows them in the required
+  reinforcement as their own cause. The stress check itself then shows as a warning.
+* Example 4, `flat_slab_on_columns_aci`: the strip of example 1 on its columns.
+* Verification case V26: the equivalent frame of a published flat plate example (stiffnesses,
+  slab-beam factors, frame moments at the centrelines and design moments at the column faces)
+  within 0.5 %. V27: the three changes below, by hand. 27 cases in total.
+
+### Changed
+
+* **A<sub>cf</sub> of ACI Table 8.6.2.3** is now the greater of the analysed strip and the orthogonal strip
+  (slab thickness times half the adjacent spans) instead of the analysed strip alone. At the
+  interior supports of example 1 the minimum top reinforcement rises from 1500 to 1594 mm².
+* **EC2 cracking rule (9.2.1.1(4), unbonded tendons):** the cracking moment uses the flexural
+  tensile strength f<sub>ctm,fl</sub> of 3.1.8 instead of f<sub>ctm</sub>. Members shallower than 600 mm need a
+  higher strength than before (up to 40 % more tensile strength in a 200 mm slab).
+* The 0.175 ℓ<sub>1</sub> limit on the distance of the design section applies at interior supports only
+  (ACI 318-14 8.11.6.1, 8.11.6.2).
+
+### Not covered yet
+
+* Punching shear and sway are not included; for EC2 the 0.65 fixed-end-moment bound of the note
+  to 5.3.2.2(3) is not applied. Models without columns give the same results as before.
+
+### Code values
+
+* The equivalent frame expressions are those of ACI 318-14 8.11 (permitted by ACI 318-19 8.2.1)
+  and were compared with the text of ACI 318-14 on 2026-12-01 (8.11.3.1, 8.11.4.1, 8.11.5.1(a),
+  8.11.5.2, R8.11.5, Eq. 8.10.5.2b, 8.11.6.1, 8.11.6.2). The series expression for the equivalent
+  column is not printed in 318-14; it is the one of the published example of V26.
+* Compared with RAM Concept's user manual (2025): the same treatment of the hyperstatic effects,
+  of the cracking moment and of one-way shear; the three changes above bring A<sub>cf</sub>, the transfer
+  tension and the EC2 cracking rule in line with it. The manual has no numerical results that
+  could be reproduced.
+
 ## v0.3.0 - 2026-12-01 - reinforcement and strength checks
 
 ### Added

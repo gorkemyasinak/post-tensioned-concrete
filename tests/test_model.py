@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from ptconcrete import SpanProfile, analyse, build_profile, examples, load_model, tomlio
+from ptconcrete.analysis.beam import ContinuousBeam
 from ptconcrete.model import model_from_dict
 
 EX = Path(__file__).resolve().parents[1] / "src" / "ptconcrete" / "examples"
@@ -146,8 +147,8 @@ def test_verification_suite_has_a_published_case_and_passes():
     from ptconcrete.verification import run_all
 
     results = run_all()
-    assert all(r.passed for r in results) and len(results) == 25
-    assert [r.id for r in results if r.reference_type == "published"] == ["V16", "V18"]
+    assert all(r.passed for r in results) and len(results) == 27
+    assert [r.id for r in results if r.reference_type == "published"] == ["V16", "V18", "V26"]
 
 
 def _stepped(**span2):
@@ -273,7 +274,9 @@ def test_bars_raise_the_strength_and_missing_bars_fail_the_minimum():
     assert with_bars[name].limit > without[name].limit
     assert "bars for strength" in without[name].note
     low = without["Minimum bonded reinforcement, top, support S2"]
-    assert low.kind == "min" and not low.ok and low.limit == pytest.approx(0.00075 * 8000 * 250)
+    assert low.kind == "min" and not low.ok
+    assert low.limit == pytest.approx(0.00075 * 250 * 8500)          # Acf: the orthogonal strip, (8 + 9) / 2 m wide
+    assert without["Minimum bonded reinforcement, top, support S1"].limit == pytest.approx(0.00075 * 8000 * 250)
     assert low.clause == "ACI 318-19 Table 8.6.2.3" and low.verified
 
 
@@ -404,3 +407,188 @@ def test_the_resultant_reinforcement_names_what_governs():
     assert any(q["crack"] is not None for q in u["reinforcement"])
     assert {q["governs"] for q in u["reinforcement"]} <= {"strength", "cracking rule", "-"}
     assert "c-rebar" in api_run(bonded)["html"]
+
+
+# ----------------------------------------------------------------------------- equivalent frame
+def _member_stiffness(nodes, EI, far):
+    """Moment per unit rotation at node 0 of a member held at both ends, by the beam solver."""
+    probe = 1000.0                                            # a known spring shares the unit couple
+    couple = np.zeros(2 * len(nodes))
+    couple[1] = 1.0
+    part = abs(ContinuousBeam(nodes, [nodes[0], nodes[-1]], EI, [probe, far]).solve(nodal=couple).M[0])
+    return probe * part / (1.0 - part)
+
+
+def test_column_stiffness_with_a_rigid_part_matches_a_member_model():
+    from ptconcrete.analysis import frame
+    E, c1, c2, L, a = 30000.0, 0.5, 0.4, 3.0, 0.35
+    EI = E * 1000.0 * c2 * c1 ** 3 / 12.0
+    assert frame.column_stiffness(E, c1, c2, L) == pytest.approx(4 * EI / L)
+    assert frame.column_stiffness(E, c1, c2, L, far_end="pinned") == pytest.approx(3 * EI / L)
+    assert frame.column_stiffness(E, c1, c2, 0.0) == 0.0
+    nodes = np.concatenate([np.linspace(0.0, a, 5)[:-1], np.linspace(a, a + L, 41)])
+    ei = np.where(0.5 * (nodes[:-1] + nodes[1:]) < a, 1e6 * EI, EI)      # practically rigid over a
+    for far_end, spring in (("fixed", 1e15), ("pinned", 0.0)):
+        assert frame.column_stiffness(E, c1, c2, L, a, far_end) == pytest.approx(
+            _member_stiffness(nodes, ei, spring), rel=1e-4)
+    assert frame.torsional_constant(0.2, 0.5) == frame.torsional_constant(0.5, 0.2)
+    assert frame.joint_factor(0.5, 5.0) == pytest.approx(1 / 0.81) and frame.joint_factor(0.5, 0.5) == frame.RIGID
+
+
+def _framed(**supports):
+    d = tomlio.loads(examples.text("flat_slab_on_columns_aci"))
+    d["supports"].update(supports)
+    return d
+
+
+def test_columns_restrain_the_member():
+    free = analyse(model_from_dict(tomlio.loads(examples.text("flat_slab_strip_aci"))))
+    r = analyse(model_from_dict(_framed()))
+    assert abs(free.Mu_min[0]) < 1e-6 and r.Mu_min[0] < -50          # the end support now takes moment
+    assert r.Mu_max.max() < free.Mu_max.max()                        # and the spans are relieved
+    assert not any(q["frame"].K for q in free.frame) and "restraint and column moments" not in \
+        __import__("ptconcrete.gui.server", fromlist=["api_run"]).api_run(
+            tomlio.loads(examples.text("flat_slab_strip_aci")))["html"]
+    f = r.frame[1]["frame"]
+    assert f.source == "columns" and f.arms == 2 and f.K == pytest.approx(1 / (1 / f.Kc + 1 / f.Kt))
+    assert f.rigid_below == pytest.approx(0.125) and f.factor == pytest.approx(1 / (1 - 0.6 / 8.0) ** 2)
+    assert f.share_below == pytest.approx(0.5)
+    # the column moment is the jump of the member moment at the joint, for every load case
+    n = 120
+    dead = r.M_sw + r.M_sdl
+    assert r.frame[1]["M_dead"] == pytest.approx(dead[2 * n] - dead[2 * n - 1])
+    assert r.frame[0]["M_dead"] == pytest.approx(dead[0]) and r.frame[3]["M_dead"] == pytest.approx(-dead[-1])
+    assert r.frame[1]["M_secondary"] == pytest.approx(r.M2_eff[2 * n] - r.M2_eff[2 * n - 1])
+    assert r.frame[1]["M_live_max"] > 0 > r.frame[1]["M_live_min"]   # patterns load one side or the other
+    assert r.frame[0]["Mu_min"] == pytest.approx(r.Mu_min[0])
+    html = __import__("ptconcrete.gui.server", fromlist=["api_run"]).api_run(_framed())["html"]
+    assert "restraint and column moments" in html and "600 × 600 mm" in html and "NaN" not in html
+
+
+def test_supports_with_columns_are_checked_at_the_column_faces():
+    r = analyse(model_from_dict(_framed()))
+    u, n = r.strength, 120
+    left, right = slice(0, 2 * n), slice(2 * n, 4 * n)
+    # inside the column the design moment is the moment of the frame analysis at the face (300 mm)
+    assert u["at_faces"] and u["Mu_min"][2 * n - 1] == pytest.approx(np.interp(7.7, r.xs[left], r.Mu_min[left]))
+    assert u["Mu_min"][2 * n] == pytest.approx(np.interp(8.3, r.xs[right], r.Mu_min[right]))
+    assert u["Mu_min"][0] == pytest.approx(np.interp(0.2, r.xs[left], r.Mu_min[left]))
+    assert abs(u["Mu_min"][2 * n]) < abs(r.Mu_min[2 * n])                 # smaller than at the centreline
+    outside = (np.abs(r.xs - 8.0) > 0.3 + 1e-9) & (np.abs(r.xs - 17.0) > 0.3 + 1e-9) & (r.xs > 0.2 + 1e-9) \
+        & (r.xs < 24.8 - 1e-9)
+    assert np.all(u["Mu_min"][outside] == r.Mu_min[outside]) and np.all(u["Mu_max"][outside] == r.Mu_max[outside])
+    checks = {c.name: c for c in r.checks}
+    hog = checks["Flexural strength, hogging, support S2"]
+    assert hog.location == "x = 7.70 m" and hog.demand == pytest.approx(-u["Mu_min"][2 * n - 1])
+    assert any("faces of the columns" in t for t in r.notes)
+    st = r.stresses[1]                                                    # service: one value across a column half
+    assert np.ptp(st.top_max[(r.xs > 7.7 + 1e-9) & (r.xs < 8.0 - 1e-9)]) == pytest.approx(0.0, abs=1e-12)
+    # the limit of 0.175 l1 (ACI) cuts a very wide support short; EC2 has no such limit
+    wide = _framed(width=[400, 4000, 600, 400])
+    f = analyse(model_from_dict(wide))
+    assert any("S2 at 1575 mm" in t for t in f.notes)                     # 0.175 x 9.0 m governs on the longer side
+    wide["project"]["code"] = "EC2-2004"
+    wide["reinforcement"]["fy"] = 500
+    e = analyse(model_from_dict(wide))
+    assert any("S2 at 2000 mm" in t and "0.65" in t for t in e.notes)
+    # models without columns, also with a support width or a given stiffness, keep the centreline
+    plain = analyse(model_from_dict(tomlio.loads(examples.text("flat_slab_strip_aci"))))
+    assert not plain.strength["at_faces"] and np.all(plain.strength["Mu_min"] == plain.Mu_min)
+    spring = tomlio.loads(examples.text("flat_slab_strip_aci"))
+    spring["supports"]["rot_stiffness"] = [1e5] * 4
+    assert not analyse(model_from_dict(spring)).strength["at_faces"]
+
+
+def test_frame_options_change_the_restraint_as_they_should():
+    def at(k=1, **supports):
+        return analyse(model_from_dict(_framed(**supports))).frame[k]["frame"]
+    base = at()
+    assert at(frame="edge").arms == 1 and at(frame="edge").K < base.K
+    assert at(torsional_member=False).Kt is None and at(torsional_member=False).K == pytest.approx(base.Kc)
+    assert at(column_far_end="pinned").Kc < base.Kc
+    assert at(column_above=0.0).Kc == pytest.approx(base.Kc_below) and at(column_above=0.0).share_below == 1.0
+    assert at(column_Ec=60000.0).Kc > base.Kc
+    assert at(transverse_span=6.0).l2 == 6.0 and at(transverse_span=6.0).Kt > base.Kt
+    plain = at(rigid_joint=False)
+    EI = model_from_dict(_framed()).concrete.modulus("ACI318-19") * 1000.0 * 0.6 * 0.6 ** 3 / 12.0
+    assert plain.factor == 1.0 and plain.Kc == pytest.approx(2 * 4 * EI / 3.0)
+    assert at(k=0, column_below=[0, 3, 3, 3], column_above=[0, 3, 3, 3]).source == "none"
+    beam = _framed()
+    beam["project"]["member"] = "beam"
+    assert analyse(model_from_dict(beam)).frame[1]["frame"].Kt is None      # a beam frames into its columns
+    ec2 = _framed()
+    ec2["project"]["code"] = "EC2-2004"
+    assert analyse(model_from_dict(ec2)).frame[1]["frame"].Kt is None       # Annex I: gross sections
+    # without rigid zones and torsional members the columns are the springs of the old input
+    d = _framed(rigid_joint=False, torsional_member=False)
+    r = analyse(model_from_dict(d))
+    spring = tomlio.loads(examples.text("flat_slab_strip_aci"))
+    spring["supports"]["rot_stiffness"] = [q["frame"].K for q in r.frame]
+    assert analyse(model_from_dict(spring)).Mu_min == pytest.approx(r.Mu_min, rel=1e-9, abs=1e-6)
+
+
+def test_column_input_is_validated():
+    for bad, msg in (({"column_c2": [0, 600, 600, 400]}, "S1 needs its dimensions"),
+                     ({"width": [0, 600, 600, 400]}, "S1 needs its dimensions"),
+                     ({"rot_stiffness": [0, 1e5, 0, 0]}, "both a column and a rot_stiffness"),
+                     ({"frame": "corner"}, "frame must be"), ({"column_far_end": "free"}, "column_far_end"),
+                     ({"column_below": [3, 3]}, "one value per support"), ({"column_Ec": -1}, "column_Ec"),
+                     ({"transverse_span": 0.5}, "transverse_span"), ({"colum_c2": 400}, "unknown key")):
+        with pytest.raises(ValueError, match=msg):
+            model_from_dict(_framed(**bad))
+    m = model_from_dict(_framed(column_below=3.0, column_above=0.0, column_c2=500, column_far_end="pinned"))
+    assert m.columns.below == [3.0] * 4 and m.columns.c2 == [500.0] * 4 and m.columns.far_end == ["pinned"] * 4
+    assert model_from_dict(tomlio.loads(examples.text("flat_slab_strip_aci"))).columns is None
+    one = tomlio.loads(examples.text("flat_slab_strip_aci"))
+    one["spans"] = one["spans"][:1]
+    one["supports"] = {"width": [400, 400]}
+    one["reinforcement"].update(bottom=[0], top=[0, 0])
+    assert model_from_dict(one).simply_supported
+    one["supports"].update(column_c2=400, column_below=3.0)
+    assert not model_from_dict(one).simply_supported
+
+
+def test_transfer_tension_above_the_limit_asks_for_bonded_bars():
+    def beam(fci, top):
+        return analyse(model_from_dict({
+            "project": {"title": "simple span", "code": "ACI318-19", "member": "beam"},
+            "section": {"type": "rectangle", "b": 500, "h": 800},
+            "concrete": {"fc": 40, "fci": fci, "density": 25.0},
+            "strand": {"name": "t", "area": 1250.0, "fpk": 1860, "fp01k": 1674, "Ep": 195000, "count": 1},
+            "stressing": {"end": "left", "sigma_jack": 1200.0, "anchor_set": 0.0, "groups": 1},
+            "friction": {"convention": "EC2", "mu": 0.0, "wobble": 0.0}, "long_term": {"method": "none"},
+            "loads": {"superimposed_dead": 20.0, "live": 0.0, "load_unit": "kN/m"},
+            "reinforcement": {"fy": 420, "bottom": [1000], "top": [top, top], "links": [400]},
+            "spans": [{"length": 12.0, "cgs_left": 400, "cgs_low": 100, "cgs_right": 400, "infl_left": 0.0,
+                       "infl_right": 0.0}]}))
+    r = beam(25.0, 0.0)                                       # limit 1.25 MPa, top fibre at 1.31 MPa
+    checks = {c.name: c for c in r.checks}
+    stress = checks["Transfer tension, top fibre"]
+    assert stress.status == "warn" and "24.5.3.2.1" in stress.note
+    bars = checks["Reinforcement for transfer tension, top, support S1"]
+    assert bars.kind == "min" and not bars.ok and bars.limit == pytest.approx(164.4, abs=0.1)
+    assert "check their length" in bars.note
+    u = r.strength
+    assert set(np.unique(u["governs_top"])) == {0, 4} and np.all(u["As_tr_bot"] == 0)
+    row = next(q for q in u["reinforcement"] if q["region"] == "support S1")
+    assert row["governs"] == "transfer tension" and row["required"] == pytest.approx(bars.limit) and not row["ok"]
+    assert np.max(u["As_res_top"]) == pytest.approx(bars.limit)
+    from ptconcrete.gui.server import api_run
+    enough = beam(25.0, 170.0)
+    assert {c.name: c for c in enough.checks}["Reinforcement for transfer tension, top, support S1"].ok
+    assert not [c for c in enough.checks if c.status == "fail"]
+    below = beam(30.0, 0.0)                                   # limit 1.37 MPa: nothing is asked for
+    assert not [c for c in below.checks if c.name.startswith("Reinforcement for transfer")]
+    assert np.all(below.strength["As_tr_top"] == 0)
+    assert {c.name: c for c in below.checks}["Transfer tension, top fibre"].status == "pass"
+
+
+def test_ec2_cracking_rule_uses_the_flexural_tensile_strength():
+    from ptconcrete.codes import aci318_19, ec2_2004
+    assert ec2_2004.flexural_tensile_factor(np.array([0.2, 0.25, 0.6, 0.9])) == pytest.approx([1.4, 1.35, 1.0, 1.0])
+    assert np.all(aci318_19.flexural_tensile_factor(np.array([0.2, 0.9])) == 1.0)
+    d = tomlio.loads(examples.text("two_span_beam_ec2"))
+    d["strand"]["bonded"] = False
+    deep = analyse(model_from_dict(d))                        # 900 mm deep: fctm,fl = fctm
+    note = next(c.note for c in deep.checks if c.name.startswith("Strength above cracking"))
+    assert f"fctm,fl = {deep.model.concrete.fctm():.2f} MPa" in note and not deep.strength["fct_by_depth"]

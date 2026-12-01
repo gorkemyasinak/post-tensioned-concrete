@@ -87,8 +87,14 @@ def unbonded_stress_increase() -> CodeValue:
 # 6.9, 6.6N, 6.7N and Note 3, 9.2.1.1(1) and (4), 9.2.2(5) with Eq. 9.5N.
 
 def cracking_strength(fck: float, fctm: float) -> CodeValue:
-    return CodeValue(fctm, "EN 1992-1-1 Table 3.1", "Mean tensile strength f_ctm, used for the cracking moment "
+    return CodeValue(fctm, "EN 1992-1-1 Table 3.1, 3.1.8", "Mean tensile strength f_ctm; the cracking moment uses "
+                     "the flexural tensile strength f_ctm,fl = max{(1.6 - h/1000) f_ctm; f_ctm} of Eq. 3.23 "
                      "(9.2.1.1(4) does not say which tensile strength to use)", verified=True)
+
+
+def flexural_tensile_factor(h):
+    """f_ctm,fl / f_ctm of 3.1.8, Eq. 3.23, for a member depth h [m]."""
+    return np.maximum(1.6 - np.asarray(h, dtype=float), 1.0)
 
 
 def minimum_reinforcement_values(fck: float, fctm: float, fyk: float) -> dict[str, CodeValue]:

@@ -172,6 +172,18 @@ def modulus_of_rupture(fc: float) -> CodeValue:
                      verified=True)
 
 
+def flexural_tensile_factor(h):
+    """The modulus of rupture does not depend on the member depth."""
+    return np.ones(np.shape(h))
+
+
+def transfer_tension_steel_stress(fy: float) -> CodeValue:
+    """Stress of the bonded reinforcement that takes the tensile force at transfer, 24.5.3.2.1."""
+    return CodeValue(min(0.6 * fy, 207.0), "ACI 318-19 24.5.3.2.1, R24.5.3.2",
+                     "Bonded reinforcement for the total tensile force where the transfer tension limit is "
+                     "exceeded, at 0.6 fy but not more than 30 000 psi (207 MPa; commentary)", verified=True)
+
+
 def minimum_reinforcement_values(fc: float, fy: float) -> dict[str, CodeValue]:
     """Values of the minimum flexural reinforcement rules of prestressed members."""
     return {

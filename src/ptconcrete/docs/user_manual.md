@@ -1,6 +1,6 @@
 # ptconcrete - User manual
 
-**Version 0.3.0 (development preview).** ptconcrete analyses post-tensioned (PT) concrete members
+**Version 0.4.0 (development preview).** ptconcrete analyses post-tensioned (PT) concrete members
 along their length: it builds the tendon profile from CGS heights, computes prestress losses,
 primary and secondary (hyperstatic) moments, equivalent (balancing) loads, fibre stresses, and
 checks them against ACI 318-19 or EN 1992-1-1:2004 limits. Every result is shown in a
@@ -111,6 +111,7 @@ verification suite.
 | **Toolbar** | *New* (simple template), *Open…* a `.toml` file, **▾** recent files and examples, *Save*, *Save as…*, *Run analysis*, shortcuts list, light/dark theme |
 | **Input pane (left)** | One group per input block; click a group title to fold it. The **?** next to each field explains it. Fields that do not apply (e.g. T-section dimensions for a rectangle) are hidden. Drag the right edge of the pane to resize it (double-click: default width) |
 | **Section group** | Section type and dimensions; *CGS measured from* (soffit or top); *Different section per span* opens a table with the dimensions of every span and the alignment (tops or soffits flush) |
+| **Columns group** | Column at every support: c<sub>1</sub> (the support width), c<sub>2</sub>, clear lengths below and above, far end fixed or pinned; frame options (interior / edge, torsional members, ℓ<sub>2</sub>, column modulus, rigid joint zones). Heights of 0 leave the support free to rotate |
 | **Supports table** | One row per support: CGS at the support, support width (flat-top profile) and rotational stiffness. Because the support CGS is entered once, adjacent spans can never disagree. With different sections per span a *from* column shows where each height is measured from; ⇅ marks a support where the depth changes |
 | **Spans table** | Length, CGS at the low point, low-point position and inflection distances. *+ Add span* copies the last span; × removes a span |
 | **Model tab** | *Longitudinal section*: redrawn automatically 0.25 s after every change; hover to read CGS and eccentricity. Geometry errors (e.g. an inflection point beyond the low point) and CGS values outside the section are shown below the drawing. *Results*: summary cards and the checks that are not satisfied |
@@ -314,7 +315,52 @@ anchored, and it ignores bars that end up in the compression zone.
 | Key | Meaning |
 |---|---|
 | `rot_stiffness` | List with one rotational stiffness per support (kN·m/rad), e.g. the stiffness of the columns above and below. 0 = pin (default); use 1e12 for a fully fixed end |
-| `width` | List with one support width in the span direction per support (mm), e.g. column or wall thickness. Activates the **flat-top profile** (see below). Default: 0 (high point at the support centreline) |
+| `width` | List with one support width in the span direction per support (mm), e.g. column or wall thickness. Activates the **flat-top profile** (see below) and is the column dimension c<sub>1</sub> of the equivalent frame. Default: 0 (high point at the support centreline) |
+| `column_c2` | Column dimension across the span, c<sub>2</sub> (mm): one value per support or one number |
+| `column_below`, `column_above` | Clear length of the column below / above the member (m), from the soffit (below) or the top surface (above) to the far end of the column. 0 = no column on that side (default) |
+| `column_far_end` | `"fixed"` (default) or `"pinned"`: one value, or one per support |
+| `column_Ec` | Modulus of elasticity of the column concrete (MPa). Default: that of the member |
+| `frame` | Two-way slabs: `"interior"` (default: slab on both sides of the column line, two torsional members) or `"edge"` (strip along the slab edge, one torsional member) |
+| `transverse_span` | Two-way slabs: span across the frame ℓ<sub>2</sub> (m). Default: the strip width (interior frame) or twice the strip width minus c<sub>2</sub> (edge frame) |
+| `torsional_member` | Two-way slabs: `true` / `false`. Default: `true` for ACI 318-19, `false` for EN 1992-1-1 |
+| `rigid_joint` | `true` (default): column rigid inside the member and member stiffened inside the column. `false`: plain 4EI/L or 3EI/L with the clear length |
+
+**Columns - the equivalent frame.** Without columns the member rotates freely on its supports
+(a continuous beam). With `column_below` / `column_above` the supports are restrained by their
+columns and the member is analysed as an equivalent frame for gravity loads:
+
+```toml
+[supports]
+width        = [400, 600, 600, 400]   # c1, in the span direction [mm]
+column_c2    = [400, 600, 600, 400]   # c2, across the span [mm]
+column_below = 3.0                    # clear length [m], the same at every support
+column_above = 3.0                    # 0 for a roof
+```
+
+* The stiffness of each column follows from its section and clear length, with the part between
+  the axis of the member and its face taken as rigid.
+* In an ACI two-way slab the columns act through the torsional stiffness of the slab strip next
+  to them, which makes the support softer than the columns alone (*equivalent column*). Beams and
+  EC2 models use the columns directly.
+* Between the centre of a column and its face the member is stiffer (its moment of inertia is
+  divided by (1 − c<sub>2</sub>/ℓ<sub>2</sub>)²).
+* The **Moments** tab lists, for every support, the stiffnesses and the moment the columns take
+  for dead load, live load, the secondary moment and the factored combination, with its split
+  between the lower and the upper column.
+* **Supports with columns are checked at the faces of the columns** (ACI 318-19 7.4.2.1 /
+  8.4.2.1 / 9.4.2.1, EN 1992-1-1 5.3.2.2(3)): the stress checks, the flexural strength and the
+  required reinforcement use the section at the face, c<sub>1</sub>/2 from the centreline (ACI: not
+  farther than 0.175 ℓ<sub>1</sub>). Inside a column the stress and strength diagrams show the value at
+  its face; the Moments tab keeps the moments of the frame analysis at the centrelines. Supports
+  without columns - also those with only a `width` or a `rot_stiffness` - are checked at their
+  centrelines as before.
+* A support may have a column or a `rot_stiffness`, not both. `rot_stiffness` remains for
+  restraints you have worked out yourself.
+
+What the frame does **not** yet do: punching shear is not checked, and sway (lateral load,
+unsymmetrical frames that sidesway) is not considered. For EC2 the note to 5.3.2.2(3) - a moment
+at the face of at least 0.65 of the full fixed end moment - is not applied. Bundled example 4 (`flat_slab_on_columns_aci`) is example 1
+on its columns.
 
 ## Describing the tendon with CGS heights
 
@@ -431,7 +477,7 @@ and exaggerated vertically, with CGS values at supports and low points.
 | **Elevation & tendon** | Longitudinal section: member, centroid, tendon (CGS), supports, inflection points, span dimensions; segment table with curvature and equivalent load |
 | **Tendon force** | Stress along the tendon after friction, after anchor set, at transfer and effective, with stressing limits; anchor-set table |
 | **Equivalent loads** | Upward load of each parabolic segment compared with self weight and dead load; concentrated tendon forces |
-| **Moments** | Primary, secondary and total prestress moments; external service moments; factored (ULS) demand including 1.0·M2 |
+| **Moments** | Primary, secondary and total prestress moments; external service moments; factored (ULS) demand including 1.0·M2; with columns or rotational springs, the stiffness of every support and the moments its columns take |
 | **Stresses** | Top and bottom fibre stress envelopes at transfer, service and sustained loading with limits |
 | **Strength** | Factored moments against the flexural strength along the member; the section calculation at the governing station of each span and support; minimum reinforcement; **required longitudinal reinforcement** drawn on the member, coloured by what governs (strength, cracking rule or minimum reinforcement), its components, and a table per span and support; one-way shear; **required shear reinforcement** along the member |
 | **Checks** | Every check with demand, limit, ratio, clause and verification status |
@@ -471,8 +517,8 @@ may not exceed and **≥** for minimum requirements (minimum precompression, min
 
 * The factored moments and shears include the secondary effects of prestress with a factor of 1.0.
   ACI: the larger of 1.4D and 1.2D + 1.6L; EC2: 1.35G + 1.5Q.
-* Moments are those at the **support centrelines**: no reduction to the face of the support and no
-  redistribution. This is on the safe side; a hogging check that fails narrowly may pass at the face.
+* Moments are those at the **support centrelines**, except at supports with columns, which are
+  designed at the **faces of the columns** (see `[supports]`). No redistribution.
 * *Bars for strength* in the note of a flexure row is the bar area with which the strength would
   equal the factored moment at that station. The minimum reinforcement rules may ask for more.
 * **Required reinforcement.** Besides checking the bars and links you entered, the program
@@ -494,9 +540,18 @@ may not exceed and **≥** for minimum requirements (minimum precompression, min
   without bars, enter the required values, and run again - the bars change the effective depth
   for shear, so read the links from the second run. The values are areas only: bar diameter,
   spacing, curtailment and anchorage are not designed.
-* Two-way slabs: A<sub>cf</sub> is taken as the gross area of the analysed strip (the code asks for the
-  greater of the two orthogonal strips), and the 0.00075 A<sub>cf</sub> rule is applied at every support
-  (it applies where the support is a column).
+* Two-way slabs: A<sub>cf</sub> is the greater of the gross area of the analysed strip and that of the
+  orthogonal strip, which the program takes as the slab thickness times half the span on either
+  side of the support (at an end support: half the end span plus half the support width). The
+  0.00075 A<sub>cf</sub> rule is applied at every support (it applies where the support is a column).
+* **Tension at transfer (ACI).** Where the tensile stress at transfer exceeds its limit
+  (0.25√f'<sub>ci</sub>), the stress check is shown as a warning and the program asks for bonded bars on
+  that face for the whole tensile force of the uncracked section, at a steel stress of
+  0.6 f<sub>y</sub> but not more than 207 MPa (24.5.3.2.1). The check *Reinforcement for transfer
+  tension* compares them with the bars of the input, and the required reinforcement shows them
+  as their own cause (*transfer*). This is the usual reason for top bars in the span: at
+  stressing only the self weight acts, while the tendon is at its largest force. Top bars are
+  entered per support; where the requirement lies far from the support the note says so.
 * EC2 with bonded tendons: Eq. 9.1N is compared with the bars alone and reported as *advisory*,
   because the code does not say whether bonded tendons count; the note gives the equivalent area
   with them.
@@ -562,7 +617,9 @@ applies every condition of the clause: the simplifications are listed below the 
 | EC2-2004 | Rectangular block: λ = 0.8, η = 1.0 up to C50/60 (reduced above); ε<sub>cu3</sub> = 3.5 ‰ | 3.1.7(3), Table 3.1 | checked |
 | EC2-2004 | f<sub>pd</sub> = f<sub>p0.1k</sub>/γ<sub>s</sub>, horizontal top branch without strain limit | 3.3.6(6), (7) | checked |
 | EC2-2004 | A<sub>s,min</sub> = 0.26 f<sub>ctm</sub>/f<sub>yk</sub> b<sub>t</sub>d ≥ 0.0013 b<sub>t</sub>d | 9.2.1.1(1), Eq. 9.1N | checked |
-| EC2-2004 | Unbonded tendons: M<sub>Rd</sub> ≥ 1.15 M<sub>cr</sub> | 9.2.1.1(4) | checked; the clause does not name the tensile strength - f<sub>ctm</sub> is used |
+| EC2-2004 | Unbonded tendons: M<sub>Rd</sub> ≥ 1.15 M<sub>cr</sub> | 9.2.1.1(4), 3.1.8 | checked; the clause does not name the tensile strength - the flexural tensile strength f<sub>ctm,fl</sub> = max{(1.6 − h/1000) f<sub>ctm</sub>; f<sub>ctm</sub>} of Eq. 3.23 is used |
+| ACI 318-19 | Bonded bars for the tensile force where the transfer tension limit is exceeded; steel stress 0.6 f<sub>y</sub> ≤ 30 000 psi | 24.5.3.2.1, R24.5.3.2 | checked (the stress is in the commentary; 207 MPa is the conversion of 30 000 psi) |
+| ACI 318-14 | Equivalent frame: slab-beam inertia / (1 − c<sub>2</sub>/ℓ<sub>2</sub>)² inside the column; column rigid inside the joint; torsional member = slab strip of width c<sub>1</sub>, × I<sub>sb</sub>/I<sub>s</sub> with a beam along the frame; K<sub>t</sub> = Σ 9E<sub>cs</sub>C/[ℓ<sub>2</sub>(1 − c<sub>2</sub>/ℓ<sub>2</sub>)³]; C = Σ(1 − 0.63x/y)x³y/3; critical section at the face, at interior supports ≤ 0.175 ℓ<sub>1</sub> | 8.11.3.1, 8.11.4.1, 8.11.5.1(a), 8.11.5.2, R8.11.5, Eq. 8.10.5.2b, 8.11.6.1, 8.11.6.2 | checked on 2026-12-01 against ACI 318-14. Not in the text: the series expression 1/K<sub>ec</sub> = 1/ΣK<sub>c</sub> + 1/K<sub>t</sub> (R8.11.4 describes the equivalent column in words); transverse beams (8.11.5.1(b), (c)) are not modelled |
 | EC2-2004 | V<sub>Rd,c</sub> with C<sub>Rd,c</sub> = 0.18/γ<sub>c</sub>, k, ρ<sub>l</sub> ≤ 0.02, k<sub>1</sub> = 0.15, v<sub>min</sub> = 0.035 k<sup>3/2</sup>√f<sub>ck</sub>, σ<sub>cp</sub> ≤ 0.2 f<sub>cd</sub> | 6.2.2(1), Eqs. 6.2.a, 6.2.b, 6.3N | checked; bonded tendons on the tension side are counted in A<sub>sl</sub> (interpretation) |
 | EC2-2004 | V<sub>Rd,s</sub>, V<sub>Rd,max</sub>, ν<sub>1</sub> = 0.6(1 − f<sub>ck</sub>/250), α<sub>cw</sub>, 1 ≤ cot θ ≤ 2.5 | 6.2.3(3), Eqs. 6.8, 6.9, 6.6N, 6.7N | checked; z = 0.9d is the usual approximation |
 | EC2-2004 | ρ<sub>w,min</sub> = 0.08√f<sub>ck</sub>/f<sub>yk</sub> | 9.2.2(5), Eq. 9.5N | checked |
@@ -583,8 +640,9 @@ Where the program is simpler than the ACI 318-19 text (on the safe side unless n
   span without rotational restraint. With the default 0 the general limits (0.60 f'<sub>ci</sub>,
   0.25√f'<sub>ci</sub>) apply everywhere, and the report says so.
 * **Bonded reinforcement at transfer.** 24.5.3.2.1 allows the transfer tension limits to be exceeded
-  if additional bonded reinforcement resists the whole tensile force. The program does not design
-  that reinforcement; a failing transfer tension check means it is needed.
+  if additional bonded reinforcement resists the whole tensile force. The program works out that
+  reinforcement (steel stress 0.6 f<sub>y</sub> ≤ 30 000 psi = 207 MPa, from the commentary R24.5.3.2) and
+  checks the bars of the input against it; the stress check itself then shows as a warning.
 * **Beams** are checked as Class U. A beam above 0.62√f'c is not necessarily inadequate: it is
   Class T (up to 1.0√f'c) or Class C, which bring deflection and crack-control requirements the
   program does not check.
@@ -608,8 +666,10 @@ clause reference is corrected if needed, and this table is updated.
 * One resultant tendon per member (all strands follow the same CGS profile).
 * Section constant within a span (it may differ from span to span), gross uncracked section,
   linear elastic analysis.
-* Supports are points at their centrelines for the frame analysis (pins or rotational springs);
-  the support width only shapes the tendon profile. No cantilevers yet.
+* Supports are points at their centrelines for the frame analysis: free to rotate, restrained by
+  their columns (equivalent frame for gravity loads, no sway) or by a rotational stiffness you
+  give. The checks use the centrelines, or the column faces where a support has columns. No
+  cantilevers yet.
 * Tendon length taken as the horizontal projection (error < 0.1 % for usual drapes).
 * Stressing from both ends: envelope (maximum) of the two friction/anchor-set diagrams.
 * Elastic shortening and EC2 long-term losses use values averaged along the tendon
@@ -618,7 +678,8 @@ clause reference is corrected if needed, and this table is updated.
 
 **Roadmap**
 
-1. Punching shear for flat plates (needs the column dimensions and the moment transferred).
+1. Punching shear for flat plates with the column dimensions and the column moments of the
+   equivalent frame.
 2. Detailed shear method V<sub>ci</sub>/V<sub>cw</sub> (ACI 22.5.6.3), 22.5.5 for lightly prestressed members,
    moments at support faces, moment redistribution, bar curtailment.
 3. Further profile types (harped, straight length at anchorages), cantilevers, changes of

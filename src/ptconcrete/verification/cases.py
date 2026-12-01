@@ -18,6 +18,7 @@ import math
 
 import numpy as np
 
+from ..analysis import frame
 from ..analysis.beam import ContinuousBeam
 from ..analysis.run import analyse
 from .. import flexure
@@ -633,6 +634,12 @@ def v19_section_per_span() -> CaseResult:
         "differ; both are checked. Tolerance of the moment comparison 0.5 % of the peak moment, as in V13.")
 
 
+def _example(name: str) -> dict:
+    """A bundled example as a model dictionary."""
+    from .. import examples, tomlio
+    return tomlio.loads(examples.text(name))
+
+
 def _one(res: dict, key: str) -> float:
     return float(np.atleast_1d(res[key])[0])
 
@@ -871,6 +878,153 @@ def v25_required_reinforcement() -> CaseResult:
         "closed form from the shear strength that V23 verifies.")
 
 
+def v26_equivalent_frame() -> CaseResult:
+    """Equivalent frame of a published three-span flat plate: stiffnesses and frame moments."""
+    inch, ft, psi, kip = 0.0254, 0.3048, 6.894757e-3, 4.4482216          # m, m, MPa, kN
+    l1, l2, h, c = 18 * ft, 14 * ft, 7 * inch, 16 * inch
+    Ecs, Ecc, n = 3834e3 * psi, 4696e3 * psi, 216                        # one element per inch
+    w = 0.193 * 14 * kip / ft                                            # 193 psf on the 14 ft strip [kN/m]
+    span = {"length": l1, "cgs_left": 89, "cgs_low": 40, "cgs_right": 89, "infl_left": 0.1, "infl_right": 0.1}
+    r = analyse(model_from_dict({
+        "project": {"title": "flat plate", "code": "ACI318-19", "member": "two-way slab", "elements_per_span": n},
+        "section": {"type": "rectangle", "b": l2 * 1000, "h": h * 1000},
+        "concrete": {"fc": 27.58, "fci": 20.0, "density": 0.0, "Ec": Ecs, "Eci": Ecs},
+        "strand": {"type": "A416-270-0.5", "count": 8},
+        "stressing": {"end": "left", "sigma_jack": 0.8, "anchor_set": 6.0, "groups": 1},
+        "friction": {"convention": "ACI", "mu": 0.07, "wobble": 0.0033},
+        "long_term": {"method": "lump_sum", "loss": 100.0},
+        "loads": {"superimposed_dead": w, "live": 0.0, "load_unit": "kN/m"},
+        "supports": {"width": [c * 1000] * 4, "column_c2": [c * 1000] * 4, "column_below": [9 * ft - h] * 4,
+                     "column_above": [9 * ft - h] * 4, "column_Ec": Ecc},
+        "spans": [dict(span), dict(span), dict(span)]}))
+    f = r.frame[1]["frame"]
+    inlb = 1000.0 / (kip * inch) / 1e6                                   # kN*m/rad -> 10^6 in.-lb
+    ftk = kip * ft
+    M = r.M_sdl
+    end, mid = slice(0, 2 * n), slice(2 * n, 4 * n)
+    # the design sections of the checks: stations inside a column take the value at its face
+    faces = frame.face_map(r.xs, np.repeat(np.arange(3), 2 * n), [0.0, l1, 2 * l1, 3 * l1],
+                           [q["frame"] for q in r.frame], limit=0.175)
+    Mf = faces(M)
+
+    # slab-beam of one span with both ends held: stiffness factor, carry-over and fixed-end moment
+    nodes = np.linspace(0.0, l1, n + 1)
+    EI = frame.stiffen(np.full(n, Ecs * 1000.0 * l2 * h ** 3 / 12.0), nodes, [0.0, l1],
+                       [frame.SupportFrame(0, "columns", c1=c, factor=f.factor),
+                        frame.SupportFrame(1, "columns", c1=c, factor=f.factor)])
+    fem = -ContinuousBeam(nodes, [0.0, l1], EI, [1e15, 1e15]).solve(q=np.ones(n)).M[0] / l1 ** 2
+    couple = np.zeros(2 * (n + 1))
+    couple[1] = 1.0
+    turned = ContinuousBeam(nodes, [0.0, l1], EI, [1000.0, 1e15]).solve(nodal=couple)
+    share = abs(turned.M[0])                                             # part of the couple taken by the member
+    k_sb = 1000.0 * share / (1.0 - share) * l1 / (Ecs * 1000.0 * l2 * h ** 3 / 12.0)
+    cof = abs(turned.M[-1] / turned.M[0])
+
+    def c_(name, printed, got, unit, rel=0.005):
+        return Comparison(name, printed, got, unit, rel * abs(printed))
+
+    return CaseResult(
+        "V26", "Equivalent frame of a three-span flat plate: stiffnesses and moments (published example)",
+        "Equivalent frame",
+        "StructurePoint, Two-Way Flat Plate Concrete Floor System Analysis and Design (ACI 318-14), version "
+        "April-10-2023, sections 2.2.2 to 2.2.4 and Table 5 (hand solution by the equivalent frame method with the "
+        "design aids of PCA Notes on ACI 318-11)", "published",
+        "Three spans of 18 ft, strip 14 ft wide, slab 7 in., columns 16 x 16 in. above and below every support, "
+        "storey height 9 ft (clear column length 101 in.), E of the slab 3834 ksi and of the columns 4696 ksi, "
+        "factored load 193 psf on all spans. In ptconcrete (SI): the strip as a two-way slab with the columns "
+        "entered by their dimensions and clear lengths, the load as a line load of 39.43 kN/m, self weight "
+        "switched off; the moments compared are those of that load case (the tendon of the model does not enter). "
+        "Stiffnesses are converted to 10^6 in.-lb and moments to ft-kips for the comparison.",
+        [c_("Column stiffness Kc (one column)", 1125.59, f.Kc_below * inlb, "10^6 in.-lb"),
+         c_("Column stiffness factor Kc lc / (E Ic)", 4.74, f.Kc_below * (9 * ft) / (Ecc * 1000.0 * c ** 4 / 12.0), "-"),
+         c_("Torsional constant C", 1325.0, f.C / inch ** 4, "in.^4"),
+         c_("Torsional stiffness Kt (one member)", 367.48, f.Kt / 2 * inlb, "10^6 in.-lb"),
+         c_("Equivalent column stiffness Kec", 554.07, f.K * inlb, "10^6 in.-lb"),
+         c_("Slab-beam stiffness factor k", 4.127, k_sb, "-"),
+         c_("Slab-beam carry-over factor", 0.507, cof, "-"),
+         c_("Slab-beam fixed-end moment coefficient", 0.08429, fem, "-"),
+         c_("Moment at the exterior support (centreline)", -46.65, M[0] / ftk, "ft-kips"),
+         c_("Moment at the first interior support, end span side", -83.91, M[2 * n - 1] / ftk, "ft-kips"),
+         c_("Moment at the first interior support, interior span side", -76.21, M[2 * n] / ftk, "ft-kips"),
+         c_("Largest positive moment, end span", 44.94, float(M[end].max()) / ftk, "ft-kips"),
+         c_("Largest positive moment, interior span", 33.23, float(M[mid].max()) / ftk, "ft-kips"),
+         c_("Design moment at the exterior support (face of the column)", -32.42, Mf[0] / ftk, "ft-kips"),
+         c_("Design moment at the first interior support, end span (face)", -66.99, Mf[2 * n - 1] / ftk, "ft-kips"),
+         c_("Design moment at the first interior support, interior span (face)", -60.61, Mf[2 * n] / ftk,
+            "ft-kips"),
+         Comparison("Distance of the design section from the column centre", 8.0, faces.faces[1][1] / inch, "in.",
+                    1e-9)],
+        "Tolerance 0.5 % of the printed value. The source takes the stiffness, carry-over and fixed-end moment "
+        "factors from design tables (by interpolation) and distributes the moments by hand with distribution "
+        "factors of three digits; ptconcrete computes the stiffnesses in closed form and solves the frame "
+        "directly. The largest differences are 0.4 % for the carry-over factor and below 0.2 % for the moments. "
+        "The column stiffness reproduces the tabulated factor 4.74 (4.737) from beam theory with a rigid part of "
+        "half the slab depth, and the slab-beam factors follow from the moment of inertia divided by "
+        "(1 - c2/l2)^2 inside the column, which confirms both readings of the method. The design moments are "
+        "read at the stations on the column centrelines after the program has moved them to the faces of the "
+        "columns - the values its checks use (the face, 8 in., is closer than 0.175 l1 = 37.8 in.).")
+
+
+def v27_transfer_bars_acf_fctmfl() -> CaseResult:
+    """Bars for transfer tension, Acf with the orthogonal strip and f_ctm,fl in the EC2 cracking rule."""
+    def span(code, section, strand, fc, fci):
+        return analyse(model_from_dict({
+            "project": {"title": "simple span", "code": code, "member": "beam", "elements_per_span": 200},
+            "section": section, "concrete": {"fc": fc, "fci": fci, "density": 25.0},
+            "strand": {"name": "resultant tendon", "area": strand["area"], "fpk": 1860, "fp01k": 1674, "Ep": 195000,
+                       "count": 1},
+            "stressing": {"end": "left", "sigma_jack": 1200.0, "anchor_set": 0.0, "groups": 1},
+            "friction": {"convention": "EC2", "mu": 0.0, "wobble": 0.0},
+            "long_term": {"method": "none"},
+            "loads": {"superimposed_dead": 20.0, "live": 0.0, "load_unit": "kN/m"},
+            "spans": [{"length": 12.0, "cgs_left": section["h"] / 2, "cgs_low": section["h"] / 2 - strand["e"],
+                       "cgs_right": section["h"] / 2, "infl_left": 0.0, "infl_right": 0.0}]}))
+    a = span("ACI318-19", {"type": "rectangle", "b": 500, "h": 800}, {"area": 1250.0, "e": 300}, 40, 25)
+    mid = int(np.argmin(np.abs(a.xs - 6.0)))
+    bars = next(c for c in a.checks if c.name.startswith("Reinforcement for transfer tension"))
+    e = span("EC2-2004", {"type": "rectangle", "b": 1000, "h": 250}, {"area": 600.0, "e": 85}, 40, 30)
+    crack = next(c for c in e.checks if c.name.startswith("Strength above cracking"))
+    slab = analyse(model_from_dict({**_example("flat_slab_strip_aci"),
+                                    "reinforcement": {"fy": 420, "bottom": 0, "top": 0}}))
+    acf = {c.name.rsplit(" ", 1)[-1]: c.limit for c in slab.checks
+           if c.name.startswith("Minimum bonded reinforcement, top")}
+    return CaseResult(
+        "V27", "Bars for transfer tension, Acf of the orthogonal strip and f_ctm,fl in the cracking rule",
+        "Strength", "Hand calculation (ACI 318-19 Table 24.5.3.2, 24.5.3.2.1 and R24.5.3.2, Table 8.6.2.3; "
+        "EN 1992-1-1 3.1.8, 9.2.1.1(4))", "hand calculation",
+        "Transfer (ACI): 12 m simple span, 500 x 800 mm, f'ci = 25 MPa, P = 1500 kN constant at e = 300 mm at "
+        "midspan, self weight 10 kN/m. At midspan M = 180 - 450 = -270 kN*m, M / Z = 270 / 0.05333 = 5.0625 MPa, "
+        "P / A = 3.75 MPa: top fibre +1.3125 MPa, bottom fibre -8.8125 MPa. The limit is 0.25 sqrt(25) = 1.25 MPa, "
+        "so bonded bars must take the whole tensile force: tension zone 800 x 1.3125 / 10.125 = 103.7 mm, "
+        "N = 0.5 x 1.3125 x 103.7 x 500 = 34.03 kN, steel stress min(0.6 x 420, 207) = 207 MPa, "
+        "As = 34 030 / 207 = 164.4 mm2. Tensile force of a T-section (flange 1200 x 100 in tension, web 300, "
+        "h = 700 mm) with +2.0 MPa at the top and -6.0 MPa at the bottom: zero stress at 175 mm; flange "
+        "1200 x [2.0 x 100 - 11.43 x 100^2 / 2000] = 171.4 kN, web 300 x [2.0 x 75 - 11.43 (175^2 - 100^2) / 2000] "
+        "= 9.6 kN, together 181.07 kN. "
+        "Acf (ACI): example 1, strip 8000 x 250 mm, spans 8 / 9 / 8 m, supports 400 / 600 mm wide. Interior "
+        "support: orthogonal strip 250 x (8000 + 9000) / 2 = 2 125 000 mm2 > 2 000 000 mm2, As = 0.00075 x "
+        "2 125 000 = 1593.75 mm2. End support: 250 x (4000 + 200) = 1 050 000 mm2 < 2 000 000 mm2, As = 1500 mm2. "
+        "Cracking rule (EC2, unbonded): 1000 x 250 mm slab strip, fck = 40 MPa, fctm = 0.30 x 40^(2/3) = 3.509 MPa, "
+        "fctm,fl = (1.6 - 0.25) x 3.509 = 4.737 MPa; P = 720 kN at e = 85 mm, P / A = 2.88 MPa, Z = 0.010417 m3: "
+        "Mcr = 0.010417 x (4.737 + 2.88) x 1000 + 720 x 0.085 = 140.54 kN*m, 1.15 Mcr = 161.62 kN*m. For a depth of "
+        "600 mm or more the factor is 1.",
+        [Comparison("Transfer stress, top fibre at midspan", 1.3125, float(a.stresses[0].top_max[mid]), "MPa", 1e-4),
+         Comparison("Transfer stress, bottom fibre at midspan", -8.8125, float(a.stresses[0].bot_min[mid]), "MPa",
+                    1e-4),
+         Comparison("Tensile force at transfer (rectangle)", 34.03,
+                    float(flexure.tension_force(0.8, 0.5, 0.5, 0.8, 1.3125, -8.8125)), "kN", 0.01),
+         Comparison("Bars for the transfer tension", 164.4, bars.limit, "mm2", 0.1),
+         Comparison("Tensile force of the T-section", 181.07,
+                    float(flexure.tension_force(0.1, 1.2, 0.3, 0.7, 2.0, -6.0)), "kN", 0.01),
+         Comparison("0.00075 Acf at an interior support (orthogonal strip governs)", 1593.75, acf["S2"], "mm2", 1e-6),
+         Comparison("0.00075 Acf at an end support (this strip governs)", 1500.0, acf["S1"], "mm2", 1e-6),
+         Comparison("fctm,fl / fctm for h = 250 mm", 1.35, float(ec2_2004.flexural_tensile_factor(0.25)), "-", 1e-12),
+         Comparison("fctm,fl / fctm for h = 700 mm", 1.0, float(ec2_2004.flexural_tensile_factor(0.70)), "-", 1e-12),
+         Comparison("1.15 Mcr with fctm,fl (EC2, unbonded, h = 250 mm)", 161.62, crack.limit, "kN*m", 0.02)],
+        "The bars for the transfer tension are compared with the area the program requires in its check; the "
+        "program reaches the same force by integrating the linear stress diagram over the section.")
+
+
 CASES = [v01_ec2_friction_anchor_set, v02_aci_friction_anchor_set_us, v03_elongation,
          v04_wobble_convention, v05_aci_fps_unbonded, v06_ec2_relaxation, v07_sequential_factor,
          v08_stressing_limits, v09_simple_span_balancing, v10_two_span_straight,
@@ -878,7 +1032,7 @@ CASES = [v01_ec2_friction_anchor_set, v02_aci_friction_anchor_set_us, v03_elonga
          v14_flat_top_geometry, v15_flat_top_equilibrium, v16_adapt_balanced_loading, v17_step_in_section,
          v18_adapt_t_beam, v19_section_per_span, v20_aci_flexure_unbonded, v21_aci_flexure_bonded_t,
          v22_ec2_flexure, v23_shear_and_minimum_values, v24_simple_span_strength,
-         v25_required_reinforcement]
+         v25_required_reinforcement, v26_equivalent_frame, v27_transfer_bars_acf_fctmfl]
 
 PLANNED = [
     PlannedCase("P01", "CSI SAFE PT-SL-001 one-way PT slab (ACI 318 and EC2 editions)",

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ptconcrete"
-version = "0.3.0"
+version = "0.4.0"
 description = "Post-tensioned concrete design toolkit: tendon profiles by CGS, prestress losses, secondary moments, service checks and a built-in verification suite."
 readme = "README.md"
 requires-python = ">=3.11"

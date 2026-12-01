@@ -87,6 +87,24 @@ def solve(t1, w1, w2, h, f_block, k_block, eps_cu, Ap, dp, tendon_stress, As, ds
     return {"c": c, "a": a, "sp": sp, "fs": fs, "C": f_block * area * 1000.0, "yc": yc, "M": M}
 
 
+def tension_force(t1, w1, w2, h, ft, fo):
+    """Resultant of the tensile stresses of a linear stress diagram on the gross section [kN].
+
+    ft > 0 is the stress at the tension face and fo the stress at the opposite face [MPa];
+    (t1, w1, w2) are the layers of the section seen from the TENSION face [m]. Zero where ft <= 0.
+    """
+    t1, w1, w2, h, ft, fo = np.broadcast_arrays(*(np.asarray(v, dtype=float) for v in (t1, w1, w2, h, ft, fo)))
+    slope = (ft - fo) / h                                       # stress falls by this much per metre
+    zt = np.where(fo < 0, ft / np.where(slope > 0, slope, 1.0), h)          # depth of the tension zone
+    zt = np.clip(np.where(ft > 0, zt, 0.0), 0.0, h)
+
+    def part(a, b):                                             # integral of the stress from a to b
+        return ft * (b - a) - slope * (b * b - a * a) / 2.0
+    a1 = np.minimum(zt, t1)
+    force = w1 * part(0.0, a1) + w2 * np.where(zt > t1, part(t1, np.maximum(zt, t1)), 0.0)
+    return np.where(ft > 0, force, 0.0) * 1000.0
+
+
 def bars_for(strength, target, cap, start: float = 100.0, iterations: int = 40):
     """Smallest bar area [mm^2] with which strength(As) reaches the target, section by section.
 

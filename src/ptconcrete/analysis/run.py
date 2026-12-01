@@ -32,6 +32,7 @@ from ..losses.long_term import ec2_time_dependent_loss
 from ..losses.relaxation import ec2_relaxation_ratio
 from ..model import Model
 from ..section import SectionProps
+from . import frame as _frame
 from . import strength as _strength
 from .beam import ContinuousBeam
 
@@ -94,6 +95,7 @@ class Results:
     Vu_max: np.ndarray | None = None                  # factored shear envelope at the stations [kN], dM/dx
     Vu_min: np.ndarray | None = None
     strength: dict = field(default_factory=dict)      # ULS results for the report (analysis/strength.py)
+    frame: list = field(default_factory=list)         # restraint and column moments of every support
 
 
 def _nodes(model: Model, supports: list[float]) -> np.ndarray:
@@ -167,8 +169,10 @@ def analyse(model: Model) -> Results:
         s_fr, s_set = sig_left if sig_left else sig_right
         elong[model.stressing_end] = np.trapezoid(s_fr, x) / Ep * 1000.0
 
-    EI = model.concrete.modulus(model.code) * 1000.0 * I_sp[span_of_el]      # per element
-    beam = ContinuousBeam(x, profile.supports, EI, model.rot_springs)
+    E_member = model.concrete.modulus(model.code)
+    frames = _frame.build(model, lay, E_member)                               # restraint of every support
+    EI = _frame.stiffen(E_member * 1000.0 * I_sp[span_of_el], x, profile.supports, frames)   # per element
+    beam = ContinuousBeam(x, profile.supports, EI, [f.K for f in frames])
     xs_mid = 0.5 * (x[1:] + x[:-1])
     e_mid = yc_sp[span_of_el] - profile.y(xs_mid)
     x_st = np.repeat(x, 2)[1:-1]                                              # station coordinates
@@ -269,10 +273,20 @@ def analyse(model: Model) -> Results:
     P_t_st = _interp_stations(xs, x, s_t) * model.Aps / 1000.0
     P_e_st = _interp_stations(xs, x, s_eff) * model.Aps / 1000.0
 
+    # Supports with columns: the checks use the sections at the faces of the columns (ACI 318-19
+    # 7.4.2.1 / 8.4.2.1 / 9.4.2.1, EN 1992-1-1 5.3.2.2(3)); a station inside a column shows the face.
+    face = _frame.face_map(xs, span_of_st, profile.supports, frames,
+                           limit=0.175 if model.code == "ACI318-19" else None)
+
+    def at_face(values):
+        return values if face is None else face(values)
+    x_design = xs if face is None else face.x
+
     def fibre(P, Mmax, Mmin, name):
         top = [-P / A / 1000 - M * yt / I / 1000 for M in (Mmax, Mmin)]
         bot = [-P / A / 1000 + M * yb / I / 1000 for M in (Mmax, Mmin)]
-        return StressState(name, np.maximum(*top), np.minimum(*top), np.maximum(*bot), np.minimum(*bot))
+        return StressState(name, *(at_face(v) for v in (np.maximum(*top), np.minimum(*top),
+                                                         np.maximum(*bot), np.minimum(*bot))))
 
     Mpt_t, Mpt_e = M1_t + M2_t, M1_e + M2_e
     st_transfer = fibre(P_t_st, Mpt_t + M_sw, Mpt_t + M_sw, "transfer")
@@ -343,16 +357,21 @@ def analyse(model: Model) -> Results:
 
     def stress_checks(stt, ten_key, comp_key, mask, where=""):
         """Worst tension and compression of a stress state over the stations selected by mask."""
-        xm = xs[mask]
+        xm = x_design[mask]
         for fib, mx, mn in (("top", stt.top_max, stt.top_min), ("bottom", stt.bot_max, stt.bot_min)):
             mx, mn = mx[mask], mn[mask]
             tmax, xt, cmin, xc = float(np.max(mx)), float(xm[np.argmax(mx)]), float(np.min(mn)), float(xm[np.argmin(mn)])
             if ten_key and tmax > 0:
                 adv = lim_c[ten_key].advisory
+                over = tmax > lim_c[ten_key].value + 1e-9
+                bars = over and stt.name == "transfer" and model.code == "ACI318-19"
                 checks.append(check_max(f"{stt.name.capitalize()} tension, {fib} fibre{where}", tmax,
                                         lim_c[ten_key], f"x = {xt:.2f} m",
                                         "Exceeding f_ctm: section cracks - crack-width check required "
-                                        "(not implemented)" if adv and tmax > lim_c[ten_key].value else ""))
+                                        "(not implemented)" if adv and over else
+                                        "Above the limit: bonded reinforcement for the total tensile force is "
+                                        "required (24.5.3.2.1) - see 'Reinforcement for transfer tension'"
+                                        if bars else "", advisory=bars))
             checks.append(check_max(f"{stt.name.capitalize()} compression, {fib} fibre{where}", cmin,
                                     lim_c[comp_key], f"x = {xc:.2f} m"))
 
@@ -413,9 +432,45 @@ def analyse(model: Model) -> Results:
     notes.append(f"ULS demand uses {code.LOAD_FACTOR_CLAUSE}.")
     if model.loads.live_pattern:
         notes.append("Live load: envelope of every span-loading pattern (influence superposition).")
+
+    # 12 moments taken by the columns: the unbalanced moment of every joint, per load case
+    def joint(M):
+        return _frame.unbalanced(M, model.elements_per_span, nsp)
+    j_dead, j_sec = joint(M_sw + M_sdl), joint(M2_e)
+    j_parts = np.array([joint(p) for p in ll_parts])
+    if model.loads.live_pattern:
+        j_ll_max, j_ll_min = np.clip(j_parts, 0, None).sum(axis=0), np.clip(j_parts, None, 0).sum(axis=0)
+    else:
+        j_ll_max = j_ll_min = j_parts.sum(axis=0)
+    ju_max, ju_min = factored(j_dead, j_ll_max, j_ll_min, j_sec)
+    frame_rows = [{"support": k + 1, "frame": f, "M_dead": float(j_dead[k]), "M_live_max": float(j_ll_max[k]),
+                   "M_live_min": float(j_ll_min[k]), "M_secondary": float(j_sec[k]),
+                   "Mu_max": float(ju_max[k]), "Mu_min": float(ju_min[k])} for k, f in enumerate(frames)]
+    if any(f.source == "columns" for f in frames):
+        col = model.columns
+        notes.append("Equivalent frame: the supports are restrained by their columns"
+                     + (" through torsional members (ACI 318-14 8.11.5)" if any(f.Kt is not None for f in frames)
+                        else "")
+                     + (", with the column rigid inside the member and the member stiffened inside the column "
+                        "(8.11.3, 8.11.4)" if col.rigid_joint else ", without rigid joint zones")
+                     + ". Sway is not considered.")
+    if face is not None:
+        aci = model.code == "ACI318-19"
+        notes.append("Supports with columns: stresses and strength are checked at the faces of the columns ("
+                     + ("ACI 318-19 7.4.2.1 / 8.4.2.1 / 9.4.2.1; not farther than 0.175 l1 from the column centre, "
+                        "ACI 318-14 8.11.6.1" if aci else "EN 1992-1-1 5.3.2.2(3)")
+                     + "): " + ", ".join(f"S{k + 1} at {max(a, b) * 1000:.0f} mm" for k, a, b in face.faces)
+                     + " from the centreline. Inside a column the diagrams of the stresses and of the design "
+                     "moments show the value at its face; the Moments tab keeps the moments of the frame analysis."
+                     + ("" if aci else " The note to 5.3.2.2(3) - a moment at the face of at least 0.65 of the "
+                        "full fixed end moment - is NOT applied: check it where a support is close to fixed."))
     uls_checks, uls, uls_notes = _strength.evaluate(
-        model, code, xs=xs, span_of_st=span_of_st, profile=profile, sigma_st=_interp_stations(xs, x, s_eff),
-        e_st=e_st, Mu_max=Mu_max, Mu_min=Mu_min, Vu_max=Vu_max, Vu_min=Vu_min, service=st_total)
+        model, code, xs=xs, span_of_st=span_of_st, profile=profile,
+        sigma_st=at_face(_interp_stations(xs, x, s_eff)), e_st=at_face(e_st), Mu_max=at_face(Mu_max),
+        Mu_min=at_face(Mu_min), Vu_max=Vu_max, Vu_min=Vu_min, service=st_total, face=face,
+        transfer=st_transfer if model.code == "ACI318-19" else None,
+        transfer_limit=(np.where(ends, lim_c["transfer_tension_end"].value, lim_c["transfer_tension"].value)
+                        if model.code == "ACI318-19" else None))
     checks += uls_checks
     notes += uls_notes
 
@@ -424,4 +479,4 @@ def analyse(model: Model) -> Results:
                    loss_es, loss_lt, anchor_info, elong, xs, M1_e, M2_e, M2_t, M1_t, M_sw, M_sdl,
                    M_ll_max, M_ll_min, Mu_max, Mu_min, [st_transfer, st_total, st_sust],
                    seg_loads, point_loads, span_balance, checks, limits, precomp, notes, steps,
-                   Vu_max, Vu_min, uls)
+                   Vu_max, Vu_min, uls, frame_rows)

@@ -179,6 +179,64 @@ applied to each span alone; at every station the maximum moment is the sum of th
 contributions and the minimum the sum of the negative ones. This equals the envelope of all
 2<sup>n</sup> span-loading combinations.
 
+### 9.1 Equivalent frame (V26)
+
+With columns the supports are not free to rotate. Each support gets a rotational spring and the
+member is stiffened inside the joint; the analysis itself is unchanged (the same beam elements,
+so the imposed-curvature treatment of the prestress in section 8 gives the secondary moments of
+the frame, including the moments the prestress puts into the columns). The expressions are those
+of the equivalent frame method of ACI 318-14 8.11, which ACI 318-19 8.2.1 still permits for
+gravity loads.
+
+**Column.** Gross section, I<sub>c</sub> = c<sub>2</sub>·c<sub>1</sub>³/12, clear length L from the face of the member to
+the far end, and a rigid part a between the axis of the member (its centroid) and that face:
+a = y<sub>b</sub> for the column below and a = y<sub>t</sub> for the column above. A rotation θ of the joint
+gives the flexible part the end rotation θ and the end displacement a·θ, so by beam theory
+
+  K<sub>c</sub> = (4E·I<sub>c</sub>/L)·(1 + 3a/L + 3a²/L²)  (far end fixed),  K<sub>c</sub> = (3E·I<sub>c</sub>/L)·(1 + a/L)²  (far end pinned).
+
+For a 7 in. slab and a storey of 9 ft this gives 4.737·E·I<sub>c</sub>/ℓ<sub>c</sub>, the factor 4.74 of the
+design tables.
+
+**Torsional member (ACI two-way slabs).** The strip of slab as wide as the column, with
+C = (1 − 0.63x/y)·x³y/3 (x the slab thickness, y = c<sub>1</sub>), and
+
+  K<sub>t</sub> = Σ 9E·C / [ℓ<sub>2</sub>·(1 − c<sub>2</sub>/ℓ<sub>2</sub>)³]
+
+over the arms: two for an interior frame, one for an edge frame. With a beam along the frame
+(T-section) K<sub>t</sub> is multiplied by I<sub>sb</sub>/I<sub>s</sub>, the ratio of the moments of inertia of the section
+with and without the beam stem. Columns and torsional members act in series:
+
+  1/K<sub>ec</sub> = 1/ΣK<sub>c</sub> + 1/K<sub>t</sub>.
+
+Beams and one-way members frame directly into their columns (K = ΣK<sub>c</sub>). EN 1992-1-1 Annex I
+bases the equivalent frame of a flat slab on gross sections without a torsional member, so EC2
+models use K = ΣK<sub>c</sub> unless the option is switched on.
+
+**Member inside the joint.** Between the centre of the column and its face the moment of
+inertia is that at the face divided by (1 − c<sub>2</sub>/ℓ<sub>2</sub>)². An element that lies partly inside the
+joint gets 1/EI<sub>eff</sub> = t/(f·EI) + (1 − t)/EI with t the part of its length inside. Where the
+column is as wide as the member (a beam of the width of its column) the joint is rigid.
+
+**Column moments.** The moment the columns take at a joint is the jump of the member moment
+across the support, M<sub>right</sub> − M<sub>left</sub>, for each load case; the live load value is the envelope
+over the loading patterns and the factored value uses the combinations of 11.1. It is shared
+between the lower and the upper column in proportion to K<sub>c</sub>.
+
+**Design sections.** Where a support has columns the checks use the section at the face of the
+column: c<sub>1</sub>/2 from the centreline, for ACI not farther than 0.175 ℓ<sub>1</sub> (318-14 8.11.6.1). Every
+quantity of a station inside the column - moments, stresses, tendon force and tendon height - is
+replaced by its value at the face on the same side, interpolated linearly between the two stations
+that enclose the face. A check therefore sees the true section at the face, and never one inside
+the joint. The moments of the frame analysis themselves are not changed.
+
+Not included: sway and punching shear; for EC2 the lower bound of the note to 5.3.2.2(3) (0.65 of
+the full fixed end moment). The expressions were compared with the text of ACI 318-14 (8.11.3.1,
+8.11.4.1, 8.11.5.1(a), 8.11.5.2, R8.11.5, Eq. 8.10.5.2b, 8.11.6.1, 8.11.6.2); the series expression
+for K<sub>ec</sub> is not printed there (R8.11.4 describes the equivalent column in words) and transverse
+beams are not modelled. The 0.175 ℓ<sub>1</sub> limit applies at interior supports. V26 reproduces a
+published hand calculation by this method (stiffnesses, factors and frame moments within 0.5 %).
+
 ## 10. Fibre stresses
 
 With P compression positive, M sagging positive and stresses tension positive:
@@ -193,6 +251,13 @@ With P compression positive, M sagging positive and stresses tension positive:
 
 Gross uncracked section properties are used; for two-way slabs the stresses are averages over
 the design strip width.
+
+**Tension at transfer (ACI 318-19 24.5.3.2.1, V27).** Where the tensile stress f<sub>t</sub> at a face
+exceeds the transfer limit, bonded reinforcement takes the whole tensile force of the uncracked
+section. With f<sub>o</sub> the stress at the opposite face the stress falls linearly to zero at
+z<sub>t</sub> = h·f<sub>t</sub>/(f<sub>t</sub> − f<sub>o</sub>) from the tension face, and the force is the integral of the stress
+over the width of the section there (for a rectangle N = ½·f<sub>t</sub>·z<sub>t</sub>·b; for a T-section the flange
+and the web are integrated separately). A<sub>s</sub> = N / min(0.6 f<sub>y</sub>, 207 MPa).
 
 ## 11. Ultimate limit state (V20-V25)
 
@@ -238,7 +303,8 @@ fibre when
   M<sub>cr</sub> = Z·(f + P/A) + P·e  (sagging, bottom fibre),  M<sub>cr</sub> = Z·(f + P/A) − P·e  (hogging, top fibre),
 
 with Z the section modulus of that fibre and e positive below the centroid. f is f<sub>r</sub> = 0.62√f'c
-(ACI) or f<sub>ctm</sub> (EC2). The strength is compared with 1.2 M<sub>cr</sub> (ACI, bonded tendons) or
+(ACI) or f<sub>ctm,fl</sub> = max{(1.6 − h/1000)·f<sub>ctm</sub>; f<sub>ctm</sub>} (EC2, 3.1.8: the flexural tensile
+strength, larger than f<sub>ctm</sub> for members shallower than 600 mm). The strength is compared with 1.2 M<sub>cr</sub> (ACI, bonded tendons) or
 1.15 M<sub>cr</sub> (EC2, unbonded tendons) at the governing station of each region.
 
 Minimum bonded reinforcement by area: A<sub>ct</sub> (ACI) is the part of the gross section between the
@@ -280,6 +346,7 @@ would be needed, at every station:
   strength at that station, and the cracking-rule area and the minimum area of its region (both
   constant over the stations of the region). The rule that gives the largest value governs; with
   equal values strength is named before the cracking rule and that before the minimum. The
+  bars for the tension at transfer are a fourth requirement, evaluated at every station. The
   minimum is reported with the ratio it comes from (0.4 % of A<sub>ct</sub>, 0.075 % of A<sub>cf</sub>,
   max(0.26 f<sub>ctm</sub>/f<sub>yk</sub>, 0.13 %) of b<sub>t</sub>·d; the N<sub>c</sub> rule of ACI Table 8.6.2.3 has no
   ratio), and the table adds ρ = A<sub>s</sub>/(b<sub>w</sub>·d) for comparison between regions. A minimum
@@ -308,6 +375,9 @@ reinforcement caused by the inclined struts (6.2.3(7), the shift rule of 9.2.1.3
 ## 13. References
 
 * EN 1992-1-1:2004 Eurocode 2, Design of concrete structures - General rules (CEN).
+* ACI 318-14 Building Code Requirements for Structural Concrete, 8.11 Equivalent frame method.
+* StructurePoint (2023), Two-Way Flat Plate Concrete Floor System Analysis and Design
+  (ACI 318-14) - the worked example of V26.
 * ACI 318-19 Building Code Requirements for Structural Concrete (ACI).
 * ACI 423.10R-16 Guide to Estimating Prestress Loss (ACI).
 * T.Y. Lin (1963), Load-balancing method for design and analysis of prestressed concrete

@@ -213,6 +213,32 @@ def _card(label: str, value: str, sub: str = "") -> str:
 
 
 # --------------------------------------------------------------------------- page
+def _columns_text(m) -> str:
+    """Column geometry of the supports for the input summary."""
+    c = m.columns
+    if c is None or not any(b > 0 or a > 0 for b, a in zip(c.below, c.above)):
+        if any(k and k > 0 for k in (m.rot_springs or [])):
+            return "rotational stiffness given: " + ", ".join(f"S{i + 1}: {k:.0f}" for i, k in enumerate(m.rot_springs)) \
+                + " kN·m/rad"
+        return "none (the member rotates freely on its supports)"
+    parts = []
+    for i, (b, a) in enumerate(zip(c.below, c.above)):
+        if b <= 0 and a <= 0:
+            parts.append(f"S{i + 1}: none")
+            continue
+        parts.append(f"S{i + 1}: {m.support_widths[i]:.0f} × {c.c2[i]:.0f} mm, "
+                     + ", ".join(t for t in (f"{b:g} m below" if b > 0 else "", f"{a:g} m above" if a > 0 else "") if t)
+                     + (", far end pinned" if c.far_end[i] == "pinned" else ""))
+    tail = ["clear lengths; far ends fixed unless noted"]
+    if c.Ec:
+        tail.append(f"E of the columns {c.Ec:.0f} MPa")
+    if m.member == "two-way slab":
+        tail.append(f"{c.frame} frame")
+    if not c.rigid_joint:
+        tail.append("no rigid joint zones")
+    return "; ".join(parts) + " (" + "; ".join(tail) + ")"
+
+
 def build_report(r: Results, verification_results) -> str:
     m = r.model
     L = r.profile.length
@@ -276,6 +302,7 @@ def build_report(r: Results, verification_results) -> str:
         ["Stressing", f"{E(m.stressing_end)} end(s), set = {m.anchor_set:.1f} mm"],
         ["Support widths", ", ".join(f"S{i + 1}: {w:.0f}" for i, w in enumerate(r.profile.support_widths))
          + " mm (flat top over supports with reverse curvature)" if any(r.profile.support_widths) else "not given (high points at support centrelines)"],
+        ["Columns", _columns_text(m)],
         ["Friction", f"{fr.convention} convention: μ = {fr.mu}, wobble = {fr.wobble:.5f} /m "
                      f"(equivalent ACI K = {fr.equivalent_K:.5f} /m)"],
         ["Loads", f"SDL = {m.loads.superimposed_dead} {E(m.loads.load_unit)}, LL = {m.loads.live} "
@@ -375,10 +402,41 @@ def build_report(r: Results, verification_results) -> str:
         g = [float(np.interp(xv, r.xs, a)) for a in (r.M1_eff, r.M2_eff, r.M_sw + r.M_sdl, r.M_ll_max,
                                                     r.M_ll_min, r.Mu_max, r.Mu_min)]
         mrows.append([f"{xv:.2f}", E(_pt_label(r, xv))] + [f"{v:.1f}" for v in g])
+    frows = []
+    for q in r.frame:
+        f = q["frame"]
+        if f.K <= 0:
+            frows.append([f"S{q['support']}", "free to rotate"] + ["-"] * 11)
+            continue
+        cols = f.source == "columns"
+        frows.append([f"S{q['support']}", "columns" if cols else "given stiffness",
+                      f"{f.c1 * 1000:.0f} × {f.c2 * 1000:.0f}" if cols else "-",
+                      f"{f.Kc_below:.0f}" if cols else "-", f"{f.Kc_above:.0f}" if cols else "-",
+                      f"{f.Kt:.0f}" if f.Kt is not None else "-", f"{f.K:.0f}",
+                      f"{f.factor:.3f}" if cols and f.factor < 1e5 else ("rigid" if cols else "-")]
+                     + [f"{q[k]:.1f}" for k in ("M_dead", "M_live_max", "M_live_min", "M_secondary")]
+                     + [f"{max(abs(q['Mu_max']), abs(q['Mu_min'])):.1f}",
+                        f"{100 * f.share_below:.0f} / {100 * (1 - f.share_below):.0f}" if cols and f.Kc > 0 else "-"])
+    frame_html = ""
+    if any(q["frame"].K > 0 for q in r.frame):
+        frame_html = (
+            "<h3>Supports: restraint and column moments (equivalent frame)</h3>"
+            + _table(["Support", "Restraint", "c<sub>1</sub> × c<sub>2</sub> [mm]", "K<sub>c</sub> below",
+                      "K<sub>c</sub> above", "K<sub>t</sub>", "K used", "I in the joint ×",
+                      "M dead", "M live max", "M live min", "M secondary", "|M<sub>u</sub>|", "below / above [%]"],
+                     frows)
+            + "<p class='cap'>Stiffnesses in kN·m/rad: K<sub>c</sub> of the columns below and above (rigid between "
+              "the member axis and its face), K<sub>t</sub> of the torsional members of a two-way slab, and the "
+              "stiffness used for the support: K<sub>c</sub> below + above, in series with K<sub>t</sub> where "
+              "there is one (equivalent column). I in the joint: factor on the moment of inertia of the member "
+              "between the column centre and its face. M [kN·m]: the moment the columns take at the joint (member "
+              "moment right of the support minus left, sagging positive), for dead load, the live load envelope "
+              "and the secondary moment of the prestress; |M<sub>u</sub>| is the largest factored value, shared "
+              "between the lower and the upper column in proportion to their stiffness.</p>")
     mom = ("<h3>Prestress moments (effective)</h3>" + mpt
            + "<h3>Service moments from external loads</h3>" + mext
            + "<h3>Factored moments (ultimate limit state) - compared with the strength in the Strength tab</h3>"
-           + muls
+           + muls + frame_html
            + "<h3>Values at key points</h3>"
            + _table(["x [m]", "Point", "M1", "M2", "Dead", "LL max", "LL min", "Mu max", "Mu min"], mrows)
            + "<p class='cap'>At interior supports the moment is reported as the average of the two sides "
@@ -405,7 +463,9 @@ def build_report(r: Results, verification_results) -> str:
             {"name": "bottom fibre, max", "x": r.xs, "y": st.bot_max, "slot": 2},
             {"name": "bottom fibre, min", "x": r.xs, "y": st.bot_min, "slot": 2, "dash": True},
         ], "x [m]", "Stress [MPa], tension +", "MPa", hlines=hl, xmin=0, xmax=L, vlines=vl)
-    st_html = ("<p class='cap'>Transfer: P at transfer + self weight. Service: P effective + SW + SDL + live "
+    st_html = (("<p class='cap'><b>Supports with columns are checked at the faces of the columns</b>: inside a "
+                "column the diagrams show the stress at its face.</p>" if r.strength.get("at_faces") else "")
+               + "<p class='cap'>Transfer: P at transfer + self weight. Service: P effective + SW + SDL + live "
                "envelope. Sustained: P effective + SW + SDL + ψ<sub>2</sub>·live. Gross uncracked section.</p>"
                + st_html)
 
@@ -416,8 +476,8 @@ def build_report(r: Results, verification_results) -> str:
     def num(v, nd=0):
         return "-" if v is None or v != v else f"{v:.{nd}f}"
     cap_chart = line_chart("c-cap", [
-        {"name": "factored moment, max", "x": r.xs, "y": r.Mu_max, "slot": 1},
-        {"name": "factored moment, min", "x": r.xs, "y": r.Mu_min, "slot": 2},
+        {"name": "factored moment, max", "x": r.xs, "y": u["Mu_max"], "slot": 1},
+        {"name": "factored moment, min", "x": r.xs, "y": u["Mu_min"], "slot": 2},
         {"name": f"strength {sy['M']}, sagging", "x": r.xs, "y": u["MRd_pos"], "slot": 3, "dash": True},
         {"name": f"strength {sy['M']}, hogging", "x": r.xs, "y": -u["MRd_neg"], "slot": 4, "dash": True},
     ], "x [m]", "Moment [kN·m], sagging +", "kN·m", xmin=0, xmax=L, vlines=vl)
@@ -449,6 +509,18 @@ def build_report(r: Results, verification_results) -> str:
     ], "x [m]", "Bar area [mm²]: top ↑ bottom ↓", "mm²", xmin=0, xmax=L, vlines=vl,
         magnitude=True)
     crack_col = u["crack_rule"] and any(q["crack"] is not None for q in u["reinforcement"])
+    tr_col = any(q["transfer"] is not None for q in u["reinforcement"])
+    if tr_col:
+        bar_chart = line_chart("c-bars", [
+            {"name": "top bars: for strength", "x": r.xs, "y": drawn(u["As_req_top"], u["As_cap"]), "slot": 1},
+            {"name": "top bars: minimum", "x": r.xs, "y": u["As_min_top"], "slot": 1, "dash": True},
+            {"name": "top bars: transfer tension", "x": r.xs, "y": u["As_tr_top"], "slot": 6},
+            {"name": "top bars: provided", "x": r.xs, "y": u["As_top"], "slot": 3},
+            {"name": "bottom bars: for strength", "x": r.xs, "y": -drawn(u["As_req_bot"], u["As_cap"]), "slot": 2},
+            {"name": "bottom bars: minimum", "x": r.xs, "y": -u["As_min_bot"], "slot": 2, "dash": True},
+            {"name": "bottom bars: transfer tension", "x": r.xs, "y": -u["As_tr_bot"], "slot": 6, "dash": True},
+            {"name": "bottom bars: provided", "x": r.xs, "y": -u["As_bot"], "slot": 4},
+        ], "x [m]", "Bar area [mm²]: top ↑ bottom ↓", "mm²", xmin=0, xmax=L, vlines=vl, magnitude=True)
 
     def minimum_cell(q):
         if q["minimum"] is None:
@@ -456,6 +528,7 @@ def build_report(r: Results, verification_results) -> str:
         return num(q["minimum"]) + (f" <span class='cap'>({E(q['min_text'])})</span>" if q["min_text"] else "")
     brow = [[E(q["region"]), E(q["face"]), num(q["strength"]), "-" if q["x"] is None else f"{q['x']:.2f}"]
             + ([num(q["crack"])] if crack_col else [])
+            + ([num(q["transfer"])] if tr_col else [])
             + [minimum_cell(q), f"<b>{num(q['required'])}</b>", E(q["governs"]), num(q["rho"], 2), num(q["provided"]),
                num(q["rho_provided"], 2), _badge(q["ok"])]
             for q in u["reinforcement"]]
@@ -463,7 +536,7 @@ def build_report(r: Results, verification_results) -> str:
     def bar_label(q):
         if q["required"] != q["required"]:
             return "section too small"
-        why = {"minimum": "min. " + q["min_text"], "strength": "strength",
+        why = {"minimum": "min. " + q["min_text"], "strength": "strength", "transfer tension": "transfer",
                "cracking rule": f"{u['crack_factor']:g} Mcr"}[q["governs"]]
         return f"{q['required']:.0f} mm² · {why}"
     cap_at = {"bottom": u["As_cap"], "top": u["As_cap"]}
@@ -486,7 +559,9 @@ def build_report(r: Results, verification_results) -> str:
     strength = (
         "<p class='cap'>Ultimate limit state with the factored moments and shears (secondary effects of prestress "
         "included). The strength is computed at every station; the tables give the governing station of each "
-        "region. Bottom bars act in their span, top bars around their support.</p>"
+        "region. Bottom bars act in their span, top bars around their support."
+        + (" <b>Supports with columns are designed at the faces of the columns</b>: inside a column the moment "
+           "and the section at its face are shown." if u["at_faces"] else "") + "</p>"
         "<h3>Flexural strength</h3>" + cap_chart
         + _table(["Region", "Moment", "x [m]", "M<sub>u</sub> [kN·m]", f"{E(sy['M'])} [kN·m]", "ratio",
                   "d<sub>p</sub> [mm]", "d bars [mm]", "A<sub>s</sub> [mm²]", "c [mm]", "block [mm]",
@@ -499,8 +574,11 @@ def build_report(r: Results, verification_results) -> str:
         + "<h3>Minimum reinforcement</h3>"
         + (_table(["Region", "Moment", "Rule", "Provided", "Required", "Unit", "", "Note"], mrow) if mrow else
            "<p>No minimum reinforcement rule applies to this model.</p>")
-        + f"<p class='cap'>Cracking moment with {'f<sub>r</sub>' if aci else 'f<sub>ctm</sub>'} = "
-          f"{u['fct']:.2f} MPa: M<sub>cr</sub> = Z (f + P/A) ± P e, the moment (including the secondary moment) "
+        + "<p class='cap'>Cracking moment with "
+          + (f"f<sub>r</sub> = {u['fct']:.2f} MPa" if aci else
+             f"f<sub>ctm,fl</sub> = max{{(1.6 − h/1000) f<sub>ctm</sub>; f<sub>ctm</sub>}} (EN 1992-1-1 3.1.8), "
+             f"f<sub>ctm</sub> = {u['fct']:.2f} MPa")
+          + ": M<sub>cr</sub> = Z (f + P/A) ± P e, the moment (including the secondary moment) "
           "at which the extreme fibre reaches that tensile stress.</p>"
         + "<h3>Required longitudinal reinforcement</h3>" + res_chart
         + "<p class='cap'>Resultant reinforcement on the member (the thick line, with its supports): at every "
@@ -512,6 +590,7 @@ def build_report(r: Results, verification_results) -> str:
         + "<h3>Required longitudinal reinforcement: components</h3>" + bar_chart
         + _table(["Region", "Face", "For strength [mm²]", "at x [m]"]
                  + ([f"For {u['crack_factor']:g} M<sub>cr</sub> [mm²]"] if crack_col else [])
+                 + (["For transfer tension [mm²]"] if tr_col else [])
                  + ["Minimum [mm²] (ratio)", "Required [mm²]", "Governs", "ρ required [%]", "Provided [mm²]",
                     "ρ provided [%]", ""], brow)
         + f"<p class='cap'>For strength: the bar area with which {E(sy['M'])} equals the factored moment, computed "
@@ -519,6 +598,10 @@ def build_report(r: Results, verification_results) -> str:
           "one critical section per span for the bottom bars and one per support for the top bars. "
           + (f"For {u['crack_factor']:g} M<sub>cr</sub>: the area with which the strength reaches that moment at "
              "the governing station of the region. " if crack_col else "")
+          + ("For transfer tension: where the tensile stress at transfer exceeds its limit, the bars that take the "
+             "whole tensile force of the uncracked section at 0.6 f<sub>y</sub> ≤ 207 MPa (ACI 318-19 24.5.3.2.1); "
+             "the largest value of the span (bottom) or of the stations nearest to the support (top). "
+             if tr_col else "")
           + "Minimum: the area of the minimum reinforcement rule and, in brackets, the ratio it comes from "
           "(A<sub>ct</sub>: tension zone of the gross section; A<sub>cf</sub>: gross section of the slab strip; "
           "b<sub>t</sub>·d: mean width of the tension zone times the effective depth). "

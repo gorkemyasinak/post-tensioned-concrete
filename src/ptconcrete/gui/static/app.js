@@ -114,11 +114,28 @@ const GROUPS = [
   {p: "reinforcement.axis_top", label: "Top bars from top", unit: "mm", help: "Distance from the top surface to the centroid of the top bars."},
   {p: "reinforcement.fyt", label: "Link yield strength fyt", unit: "MPa", help: "Yield strength of the shear links (EC2: fywk). ACI limits the value used to 420 MPa."},
  ]},
+ {title: "Columns", note: "Columns above and below the supports restrain the member (equivalent frame). Leave the heights at 0 for supports that are free to rotate.", fields: [
+  {p: "frame.frame", label: "Frame", type: "select", options: [["interior", "Interior (slab on both sides)"], ["edge", "Edge (slab on one side)"]],
+   show: u => u.project.member === "two-way slab",
+   help: "Interior frame: the strip has slab on both sides of the column line, two torsional members. Edge frame: the strip runs along the slab edge, one torsional member."},
+  {p: "frame.torsional_member", label: "Torsional members", type: "select", options: [["auto", "By code (ACI yes, EC2 no)"], ["yes", "Yes"], ["no", "No"]],
+   show: u => u.project.member === "two-way slab",
+   help: "ACI equivalent frame: the columns of a two-way slab act through the torsional stiffness of the slab strip next to them (equivalent column), which makes the support softer. EN 1992-1-1 Annex I uses the columns directly."},
+  {p: "frame.transverse_span", label: "Transverse span l2", unit: "m", show: u => u.project.member === "two-way slab",
+   help: "Span across the frame, centre to centre of the column lines. Empty: taken from the strip width (interior frame: the strip width; edge frame: twice the strip width minus the column)."},
+  {p: "frame.column_Ec", label: "Column modulus E", unit: "MPa", help: "Modulus of elasticity of the column concrete. Empty: the same as the member."},
+  {p: "frame.rigid_joint", label: "Rigid joint zones", type: "checkbox",
+   help: "On (equivalent frame method): the column is rigid between the axis of the member and its face, and the member is stiffened between the column centre and the column face. Off: plain 4EI/L or 3EI/L with the clear column length."},
+ ]},
 ];
 
 const HELP_REINF = "Bottom bars: area in each span, used for sagging moments in that span. Top bars: area over each support, used for hogging moments " +
  "in the half spans next to it. Links: area of the legs divided by their spacing, Av/s (for example two legs of 8 mm at 200 mm = 503 mm²/m). " +
  "The program does not check where bars are curtailed or how they are anchored.";
+
+const HELP_COLUMNS = "One row per support. c1 = column dimension in the span direction (the same value as the support width), c2 = dimension across the span. " +
+ "Below / above = clear length of the column from the soffit (below) or the top surface (above) of the member to its far end; 0 = no column on that side. " +
+ "Far end: fixed (continuous column, foundation) or pinned. A support with a column cannot also have a rotational stiffness in the supports table.";
 
 const HELP_SUPPORTS = "One row per support, left to right. CGS = height of the strand centroid above the soffit at the support. " +
  "Width = support dimension in the span direction (column / wall): over supports with reverse curvature the tendon runs flat " +
@@ -163,8 +180,13 @@ function modelToUi(d) {
     const s = left ? sp[i - 1] : sp[0];
     const given = (left ? s.cgs_right_from : s.cgs_left_from) || s.cgs_from || g;
     u.sup.push({cgs: left ? s.cgs_right : s.cgs_left, from: given, as_top: per(rf.top, i),
-                width: sup.width ? sup.width[i] : 0, rot: sup.rot_stiffness ? sup.rot_stiffness[i] : 0});
+                width: sup.width ? sup.width[i] : 0, rot: sup.rot_stiffness ? sup.rot_stiffness[i] : 0,
+                c2: per(sup.column_c2, i), below: per(sup.column_below, i), above: per(sup.column_above, i),
+                far: (Array.isArray(sup.column_far_end) ? sup.column_far_end[i] : sup.column_far_end) === "pinned" ? "pinned" : "fixed"});
   }
+  u.frame = {frame: sup.frame === "edge" ? "edge" : "interior", column_Ec: sup.column_Ec ?? null,
+             transverse_span: sup.transverse_span ?? null, rigid_joint: sup.rigid_joint !== false,
+             torsional_member: sup.torsional_member === true ? "yes" : sup.torsional_member === false ? "no" : "auto"};
   u.sup.forEach((s, i) => { if (s.from === autoRef(u, i)) s.from = ""; });   // "" = follow the default
   delete u.supports;
   return u;
@@ -184,6 +206,15 @@ function ensureReinforcement(u) {
   u.sup.forEach(s => { s.as_top = +s.as_top || 0; });
 }
 
+// Models stored by an earlier version have no columns: give them the defaults.
+function ensureFrame(u) {
+  const f = u.frame = u.frame || {};
+  if (f.frame !== "edge") f.frame = "interior";
+  if (f.rigid_joint == null) f.rigid_joint = true;
+  if (!["auto", "yes", "no"].includes(f.torsional_member)) f.torsional_member = "auto";
+  u.sup.forEach(s => { s.c2 = +s.c2 || 0; s.below = +s.below || 0; s.above = +s.above || 0; if (s.far !== "pinned") s.far = "fixed"; });
+}
+
 function uiToModel(u) {
   const ps = !!u.section.per_span;
   const keys = u.section.type === "T" ? ["bf", "hf", "bw", "h"] : ["b", "h"];
@@ -197,6 +228,7 @@ function uiToModel(u) {
     ? {method: "ec2", phi: u.long_term.phi, eps_cs: u.long_term.eps_cs, rho1000: u.long_term.rho1000, relax_class: +u.long_term.relax_class}
     : (u.long_term.method === "none" ? {method: "none"} : {method: "lump_sum", loss: u.long_term.loss});
   ensureReinforcement(u);
+  ensureFrame(u);
   const r = u.reinforcement;
   const m = {project: {...u.project}, section: sec, concrete: {...u.concrete}, strand: {...u.strand},
              stressing: {...u.stressing, end_zone: +u.stressing.end_zone || 0}, friction: {...u.friction}, long_term: lt, loads: {...u.loads},
@@ -206,6 +238,21 @@ function uiToModel(u) {
   const sup = {};
   if (u.sup.some(s => +s.width > 0)) sup.width = u.sup.map(s => +s.width || 0);
   if (u.sup.some(s => +s.rot > 0)) sup.rot_stiffness = u.sup.map(s => +s.rot || 0);
+  if (u.sup.some(s => +s.below > 0 || +s.above > 0)) {
+    const f = u.frame;
+    sup.width = u.sup.map(s => +s.width || 0);
+    sup.column_c2 = u.sup.map(s => +s.c2 || 0);
+    sup.column_below = u.sup.map(s => +s.below || 0);
+    sup.column_above = u.sup.map(s => +s.above || 0);
+    if (u.sup.some(s => s.far === "pinned")) sup.column_far_end = u.sup.map(s => s.far === "pinned" ? "pinned" : "fixed");
+    if (+f.column_Ec > 0) sup.column_Ec = +f.column_Ec;
+    if (f.rigid_joint === false) sup.rigid_joint = false;
+    if (u.project.member === "two-way slab") {
+      if (f.frame === "edge") sup.frame = "edge";
+      if (+f.transverse_span > 0) sup.transverse_span = +f.transverse_span;
+      if (f.torsional_member !== "auto") sup.torsional_member = f.torsional_member === "yes";
+    }
+  }
   if (Object.keys(sup).length) m.supports = sup;
   m.spans = u.spans.map((s, i) => {
     const o = {length: s.length, cgs_left: u.sup[i].cgs, cgs_low: s.cgs_low,
@@ -428,13 +475,22 @@ function render() {
   root.innerHTML = "";
   ensureSpanSections(ui);
   ensureReinforcement(ui);
+  ensureFrame(ui);
+  let columns = null;
   for (const g of GROUPS) {
-    const el = groupEl(g, open[g.title]);
+    const el = groupEl(g, open[g.title] ?? (g.title === "Columns" ? ui.sup.some(s => +s.below > 0 || +s.above > 0) : undefined));
     if (g.title === "Section" && ui.section.per_span) el.querySelector(".grpbody").appendChild(spanSectionsEl());
     if (g.title === "Reinforcement") el.querySelector(".grpbody").appendChild(reinforcementEl());
+    if (g.title === "Columns") {                       // the table first, then the options; shown after the supports
+      const body = el.querySelector(".grpbody");
+      body.insertBefore(columnsEl(), body.children[1] || null);
+      columns = el;
+      continue;
+    }
     root.appendChild(el);
   }
   root.appendChild(supportsEl(open["Supports"]));
+  root.appendChild(columns);
   root.appendChild(spansEl(open["Spans"]));
   root.scrollTop = top;
   if (focusP) { const el = root.querySelector(`[data-p="${focusP}"]`); if (el) el.focus(); }
@@ -541,6 +597,34 @@ function reinforcementEl() {
   return box;
 }
 
+// Column geometry per support (in the Columns group). c1 is the support width of the supports table.
+function columnsEl() {
+  const box = document.createElement("div");
+  const num = (i, k, v, step) => `<td><input type="number" step="${step || "any"}" min="0" data-col="${i}" data-k="${k}" value="${v ?? 0}"/></td>`;
+  box.innerHTML = `<p class="grpnote">Column at each support. <span class="q" title="${esc(HELP_COLUMNS)}">?</span></p>
+    <table class="edit"><thead><tr><th></th><th>c<sub>1</sub> [mm]</th><th>c<sub>2</sub> [mm]</th><th>Below [m]</th><th>Above [m]</th><th>Far end</th></tr></thead><tbody>` +
+    ui.sup.map((s, i) => `<tr><td class="rowh">S${i + 1}</td>${num(i, "width", s.width)}${num(i, "c2", s.c2)}${num(i, "below", s.below)}${num(i, "above", s.above)}
+      <td><select data-colfar="${i}"><option value="fixed"${s.far !== "pinned" ? " selected" : ""}>fixed</option><option value="pinned"${s.far === "pinned" ? " selected" : ""}>pinned</option></select></td></tr>`).join("") +
+    `</tbody></table>`;
+  box.addEventListener("input", ev => {
+    const el = ev.target;
+    if (el.dataset.col === undefined) return;
+    ui.sup[+el.dataset.col][el.dataset.k] = el.value === "" ? 0 : Math.max(0, +el.value);
+    if (el.dataset.k === "width") {                    // the same number is shown in the supports table
+      const twin = document.querySelector(`#inputs input[data-sup="${el.dataset.col}"][data-k="width"]`);
+      if (twin) twin.value = el.value;
+    }
+    changed(false);
+  });
+  box.addEventListener("change", ev => {
+    const el = ev.target;
+    if (el.dataset.colfar === undefined) return;
+    ui.sup[+el.dataset.colfar].far = el.value;
+    changed(false);
+  });
+  return box;
+}
+
 function supportsEl(isOpen) {
   const d = details("Supports", "Supports - CGS, width, restraint", isOpen,
     `Tendon height at each support and the support geometry. <span class="q" title="${esc(HELP_SUPPORTS)}">?</span>`);
@@ -560,6 +644,10 @@ function supportsEl(isOpen) {
     const el = ev.target;
     if (el.dataset.sup === undefined) return;
     ui.sup[+el.dataset.sup][el.dataset.k] = el.value === "" ? 0 : +el.value;
+    if (el.dataset.k === "width") {                    // the same number is c1 in the columns table
+      const twin = document.querySelector(`#inputs input[data-col="${el.dataset.sup}"][data-k="width"]`);
+      if (twin) twin.value = el.value;
+    }
     changed(false);
   });
   d.addEventListener("change", ev => {

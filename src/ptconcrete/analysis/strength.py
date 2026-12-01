@@ -25,7 +25,8 @@ Modelling decisions (see the theory manual):
 * bottom bars are given per span and top bars per support; a station uses the bottom bars of its
   span and the top bars of the nearest support. Curtailment and anchorage are not checked;
 * bars in the compression zone are ignored;
-* moments are those at the support centrelines (no reduction to the face, no redistribution);
+* moments are those at the support centrelines, or at the column faces where a support has columns
+  (``face``); no redistribution;
 * the vertical component of the tendon force is not deducted from the shear;
 * punching shear is not checked: the model is a strip and has no column geometry.
 """
@@ -46,8 +47,16 @@ def _check(name, clause, demand, limit, unit, kind, location="", note="", verifi
     return Check(name, clause, float(demand), float(limit), unit, bool(ok), kind, location, note, verified, advisory)
 
 
-def evaluate(model, code, *, xs, span_of_st, profile, sigma_st, e_st, Mu_max, Mu_min, Vu_max, Vu_min, service):
-    """Return (checks, data for the report, notes)."""
+def evaluate(model, code, *, xs, span_of_st, profile, sigma_st, e_st, Mu_max, Mu_min, Vu_max, Vu_min, service,
+             face=None, transfer=None, transfer_limit=None):
+    """Return (checks, data for the report, notes).
+
+    ``face`` (frame.FaceMap or None): with columns the moments, stresses and tendon data arrive
+    already moved to the faces of the columns; the tendon height is moved here and positions are
+    reported at the face. ``transfer`` and ``transfer_limit`` (stress state and tension limit at
+    transfer, ACI only): where the limit is exceeded the bonded reinforcement for the whole
+    tensile force is worked out (ACI 318-19 24.5.3.2.1).
+    """
     aci = model.code == "ACI318-19"
     lay, rf, conc, strand = model.lay, model.reinforcement, model.concrete, model.strand
     nsp = len(model.spans)
@@ -66,6 +75,9 @@ def evaluate(model, code, *, xs, span_of_st, profile, sigma_st, e_st, Mu_max, Mu
     Zb = per_span([p.Zb for p in lay.props])
     Zt = per_span([p.Zt for p in lay.props])
     y = profile.y(xs)                                         # tendon height above the datum
+    xr = xs                                                   # position each station stands for
+    if face is not None:
+        y, xr = face(y), face.x
     geo = {True: [flexure.layers(s, True) for s in lay.sections],
            False: [flexure.layers(s, False) for s in lay.sections]}
     bw = per_span([(s.b if isinstance(s, RectangularSection) else s.bw) / 1000.0 for s in lay.sections])
@@ -131,15 +143,15 @@ def evaluate(model, code, *, xs, span_of_st, profile, sigma_st, e_st, Mu_max, Mu
         a = As_need[sagging][idx]
         worst = int(idx[int(np.argmax(np.where(np.isnan(a), np.inf, a)))])
         rec["strength"] = float(As_need[sagging][worst])
-        rec["x"] = float(xs[worst] if rec["strength"] != 0.0 else xs[i])
+        rec["x"] = float(xr[worst] if rec["strength"] != 0.0 else xr[i])
         txt = (f"c = {c['c'][i] * 1000:.0f} mm, {sym['sp']} = {c['sp'][i]:.0f} MPa"
                + (f", φ = {c['factor'][i]:.2f}" if c["factor"] is not None else f", x/d = {c['x_over_d'][i]:.2f}")
                + (f"; bars for strength {need:.0f} mm²" if need == need and need > As_reg + 0.5 else "")
                + ("; strength cannot be reached with bars alone" if need != need else ""))
         kind = "sagging" if sagging else "hogging"
         checks.append(_check(f"Flexural strength, {kind}, {label}", flex_clause, mu, mrd, UNIT_M, "max",
-                             f"x = {xs[i]:.2f} m", txt, verified))
-        flex_rows.append({"region": label, "kind": kind, "x": float(xs[i]), "Mu": mu, "MRd": mrd,
+                             f"x = {xr[i]:.2f} m", txt, verified))
+        flex_rows.append({"region": label, "kind": kind, "x": float(xr[i]), "Mu": mu, "MRd": mrd,
                           "c": float(c["c"][i]) * 1000, "a": float(c["a"][i]) * 1000, "sp": float(c["sp"][i]),
                           "fs": float(c["fs"][i]), "factor": None if c["factor"] is None else float(c["factor"][i]),
                           "eps_t": float(c["eps_t"][i]), "dp": float(side[sagging]["dp"][i]) * 1000,
@@ -151,8 +163,9 @@ def evaluate(model, code, *, xs, span_of_st, profile, sigma_st, e_st, Mu_max, Mu
     # ------------------------------------------------------------------ minimum reinforcement
     P = sigma_st * Ap / 1000.0                                # kN
     fct = (code.modulus_of_rupture(conc.fc) if aci else code.cracking_strength(conc.fc, conc.fctm()))
-    Mcr = {True: Zb * (fct.value + P / A / 1000.0) * 1000.0 + P * e_st,
-           False: Zt * (fct.value + P / A / 1000.0) * 1000.0 - P * e_st}
+    fct_st = fct.value * code.flexural_tensile_factor(h)      # EC2: f_ctm,fl, depends on the depth
+    Mcr = {True: Zb * (fct_st + P / A / 1000.0) * 1000.0 + P * e_st,
+           False: Zt * (fct_st + P / A / 1000.0) * 1000.0 - P * e_st}
     vals = (code.minimum_reinforcement_values(conc.fc, rf.fy) if aci else
             code.minimum_reinforcement_values(conc.fc, conc.fctm(), rf.fy))
     crack_rule = (aci and model.bonded) or (not aci and not model.bonded)
@@ -167,17 +180,17 @@ def evaluate(model, code, *, xs, span_of_st, profile, sigma_st, e_st, Mu_max, Mu
             f = vals["cracking_factor"]
             mcr, mrd = float(Mcr[sagging][i]), float(MRd[sagging][i])
             mu = float((Mu_max if sagging else -Mu_min)[i])
-            note = f"Mcr = {mcr:.0f} kN·m with {'fr' if aci else 'fctm'} = {fct.value:.2f} MPa"
+            note = f"Mcr = {mcr:.0f} kN·m with {'fr' if aci else 'fctm,fl'} = {fct_st[i]:.2f} MPa"
             if aci and mrd >= 2.0 * mu and mrd < f.value * mcr:
                 note += ("; the flexural strength is at least twice the required strength - this check need not "
                          "be satisfied if the shear strength is too (7.6.2.2 / 8.6.2.2.1 / 9.6.2.2)")
             checks.append(_check(f"Strength above cracking ({f.value:g} Mcr), {kind}, {label}", f.clause, mrd,
-                                 f.value * mcr, UNIT_M, "min", f"x = {xs[i]:.2f} m", note,
+                                 f.value * mcr, UNIT_M, "min", f"x = {xr[i]:.2f} m", note,
                                  f.verified and fct.verified))
             min_rows.append({"region": label, "kind": kind, "rule": f"{sym['M']} ≥ {f.value:g} Mcr",
                              "provided": mrd, "required": f.value * mcr, "unit": UNIT_M, "note": note})
             design[(sagging, n)].update(
-                crack=float(bars_for(sagging, [i], np.array([f.value * mcr]))[0]), x_crack=float(xs[i]))
+                crack=float(bars_for(sagging, [i], np.array([f.value * mcr]))[0]), x_crack=float(xr[i]))
             As_crack[sagging][idx] = design[(sagging, n)]["crack"]
         secs = [lay.sections[n]] if sagging else [lay.sections[j] for j in adjacent(n)]
         if aci and model.member == "two-way slab":
@@ -196,7 +209,7 @@ def evaluate(model, code, *, xs, span_of_st, profile, sigma_st, e_st, Mu_max, Mu
                 depth = float(h[m]) * ft / (ft - min(top, 0.0))           # tension zone, linear stresses
                 Nc = 0.5 * ft * depth * float(bw[m]) * 1000.0             # kN
                 req = Nc * 1000.0 / vals["nc_steel_stress"].value
-                note = f"ft = {ft:.2f} MPa at x = {xs[m]:.2f} m, tension zone {depth * 1000:.0f} mm, Nc = {Nc:.0f} kN"
+                note = f"ft = {ft:.2f} MPa at x = {xr[m]:.2f} m, tension zone {depth * 1000:.0f} mm, Nc = {Nc:.0f} kN"
                 if model.bonded and (y[m] - soffit[m]) <= depth:
                     req = max(req - Ap, 0.0)
                     note += f"; reduced by the bonded tendon area {Ap:.0f} mm² in the tension zone"
@@ -204,9 +217,18 @@ def evaluate(model, code, *, xs, span_of_st, profile, sigma_st, e_st, Mu_max, Mu
             else:
                 cv = vals["acf_ratio"]
                 ratio = f"{cv.value * 100:g} % Acf"
-                req = cv.value * max(lay.props[j].A for j in adjacent(n)) * 1e6
-                note = ("Acf taken as the gross area of this strip (the code asks for the greater of the two "
-                        "orthogonal strips); applies where the support is a column")
+                near_spans = adjacent(n)
+                slab = max((s.h if isinstance(s, RectangularSection) else s.hf) for s in secs) / 1000.0
+                # the orthogonal strip is as wide as half the span on either side of this support
+                across = sum(0.5 * model.spans[j].length for j in near_spans)
+                if len(near_spans) == 1:                      # end support: to the outer face of the column
+                    across += 0.5 * widths[n]
+                a_here, a_across = max(lay.props[j].A for j in near_spans), slab * across
+                req = cv.value * max(a_here, a_across) * 1e6
+                note = (f"Acf = {max(a_here, a_across) * 1e6:.0f} mm²: the greater of this strip "
+                        f"({a_here * 1e6:.0f} mm²) and the orthogonal strip, taken as the slab thickness times "
+                        f"half the adjacent span(s), {across:.2f} m ({a_across * 1e6:.0f} mm²); applies where the "
+                        "support is a column")
         elif aci and not model.bonded:
             if i is None:
                 continue
@@ -241,23 +263,52 @@ def evaluate(model, code, *, xs, span_of_st, profile, sigma_st, e_st, Mu_max, Mu
         design[(sagging, n)].update(minimum=float(req), rule=cv.clause, min_text=ratio)
         As_min[sagging][idx] = req
 
-    # resultant: the largest of the three requirements at every station, and which one it is
-    resultant, governs = {}, {}                               # governs: 0 nothing, 1 strength, 2 cracking, 3 minimum
-    for face in (True, False):
-        stack = np.vstack([As_need[face], As_crack[face], As_min[face]])
+    # bars for the tensile force at transfer where the tension limit is exceeded (ACI 24.5.3.2.1)
+    As_tr = {True: np.zeros(len(xs)), False: np.zeros(len(xs))}
+    if transfer is not None and transfer_limit is not None:
+        fs = code.transfer_tension_steel_stress(rf.fy)
+        for bottom, ft, fo in ((True, transfer.bot_max, transfer.top_min), (False, transfer.top_max, transfer.bot_min)):
+            t1, w1, w2 = (per_span([g[k] for g in geo[not bottom]]) for k in range(3))   # from the tension face
+            Nt = flexure.tension_force(t1, w1, w2, h, ft, fo)
+            over = ft > transfer_limit + 1e-9
+            As_tr[bottom] = np.where(over, Nt * 1000.0 / fs.value, 0.0)
+            for (sagging, n), rec in design.items():
+                if sagging != bottom:
+                    continue
+                st = np.where(span_of_st == n if bottom else near == n)[0]
+                if not len(st) or not np.any(As_tr[bottom][st] > 0):
+                    continue
+                m = int(st[int(np.argmax(As_tr[bottom][st]))])
+                rec.update(transfer=float(As_tr[bottom][m]), x_transfer=float(xr[m]))
+                far = (not bottom) and abs(xs[m] - sup[n]) > 0.25 * min(model.spans[j].length for j in adjacent(n))
+                checks.append(_check(
+                    f"Reinforcement for transfer tension, {'bottom' if bottom else 'top'}, {rec['region']}",
+                    fs.clause, rec["provided"], rec["transfer"], UNIT_A, "min", f"x = {xr[m]:.2f} m",
+                    f"transfer tension {ft[m]:.2f} MPa > {transfer_limit[m]:.2f} MPa: tensile force {Nt[m]:.0f} kN "
+                    f"at a steel stress of {fs.value:.0f} MPa"
+                    + ("; the top bars of the support are taken to reach this section - check their length"
+                       if far else ""), fs.verified))
+
+    # resultant: the largest of the requirements at every station, and which one it is
+    resultant, governs = {}, {}                # governs: 0 nothing, 1 strength, 2 cracking, 3 minimum, 4 transfer
+    for bottom in (True, False):
+        stack = np.vstack([As_need[bottom], As_crack[bottom], As_min[bottom], As_tr[bottom]])
         bad = np.isnan(stack).any(axis=0)
         clean = np.where(np.isnan(stack), 0.0, stack)
-        resultant[face] = np.where(bad, np.nan, clean.max(axis=0))
-        governs[face] = np.where(bad, 1, np.where(clean.max(axis=0) > 0, clean.argmax(axis=0) + 1, 0))
+        resultant[bottom] = np.where(bad, np.nan, clean.max(axis=0))
+        governs[bottom] = np.where(bad, 1, np.where(clean.max(axis=0) > 0, clean.argmax(axis=0) + 1, 0))
 
     bar_rows = []
     for (sagging, n), rec in design.items():
         idx = rec.pop("idx")
         ref = rec.pop("ref")
-        named = (("strength", rec["strength"]), ("cracking rule", rec["crack"]), ("minimum", rec["minimum"]))
+        named = (("strength", rec["strength"]), ("cracking rule", rec["crack"]), ("minimum", rec["minimum"]),
+                 ("transfer tension", rec.get("transfer")))
         parts = [(k, v) for k, v in named if v is not None]
-        if not rec["active"] and rec["minimum"] is None:      # no moment of this sign and no rule: nothing to say
-            continue
+        if not rec["active"] and rec["minimum"] is None and rec.get("transfer") is None:
+            continue                                          # no moment of this sign and no rule: nothing to say
+        rec.setdefault("transfer", None)
+        rec.setdefault("x_transfer", None)
         lacking = [k for k, v in parts if v != v]
         rec["required"] = float("nan") if lacking else max(v for _, v in parts)
         rec["governs"] = (lacking[0] if lacking else "-" if rec["required"] <= 0 else
@@ -265,6 +316,8 @@ def evaluate(model, code, *, xs, span_of_st, profile, sigma_st, e_st, Mu_max, Mu
         rec["ok"] = bool(rec["provided"] >= rec["required"] * (1 - 1e-9) - 1e-9)
         rec["rho"] = rec["required"] / (float(bw[ref]) * float(side[sagging]["ds"][ref]) * 1e6) * 100.0   # % of bw d
         rec["rho_provided"] = rec["provided"] / (float(bw[ref]) * float(side[sagging]["ds"][ref]) * 1e6) * 100.0
+        if rec["transfer"] is not None:                       # the transfer requirement may lie outside idx
+            idx = np.union1d(idx, np.where(span_of_st == n if sagging else near == n)[0]).astype(int)
         r = resultant[sagging][idx] if len(idx) else np.array([])
         if lacking:
             rec["x_req"], rec["drawn"] = rec["x"], True
@@ -349,8 +402,9 @@ def evaluate(model, code, *, xs, span_of_st, profile, sigma_st, e_st, Mu_max, Mu
     notes.append(f"Strength: tendons {'bonded' if model.bonded else 'unbonded'}; bars fy = {rf.fy:g} MPa with "
                  f"their centroid {rf.axis_bottom:g} mm (bottom) and {rf.axis_top:g} mm (top) from the face. Bottom "
                  "bars are taken per span and top bars per support (nearest support); curtailment and anchorage "
-                 "are not checked and bars in compression are ignored. Moments are those at the support "
-                 "centrelines, without redistribution.")
+                 "are not checked and bars in compression are ignored. Moments are those at the "
+                 + ("faces of the columns (supports with columns) or at the support centrelines"
+                    if face is not None else "support centrelines") + ", without redistribution.")
     notes.append("One-way shear is checked outside the support zones ("
                  + ("h/2 from the support face, ACI 318-19 9.4.3.2" if aci else
                     "d from the support face, EN 1992-1-1 6.2.1(8)")
@@ -360,11 +414,14 @@ def evaluate(model, code, *, xs, span_of_st, profile, sigma_st, e_st, Mu_max, Mu
     data = {"MRd_pos": MRd[True], "MRd_neg": MRd[False], "Mcr_pos": Mcr[True], "Mcr_neg": Mcr[False],
             "V": V, "VRd": sh["VRd"], "Vc": sh["Vc"], "outside": outside, "flexure": flex_rows,
             "minimum": min_rows, "shear": shear_rows, "symbols": sym, "fct": fct.value,
+            "fct_by_depth": bool(np.any(fct_st > fct.value * (1 + 1e-12))),
+            "As_tr_bot": As_tr[True], "As_tr_top": As_tr[False],
             "crack_rule": crack_rule, "crack_factor": vals["cracking_factor"].value,
             "reinforcement": bar_rows, "As_req_bot": As_need[True], "As_req_top": As_need[False],
             "As_min_bot": As_min[True], "As_min_top": As_min[False], "As_bot": side[True]["As"],
             "As_res_bot": resultant[True], "As_res_top": resultant[False], "governs_bot": governs[True],
-            "governs_top": governs[False], "supports": sup,
+            "governs_top": governs[False], "supports": sup, "Mu_max": Mu_max, "Mu_min": Mu_min,
+            "at_faces": face is not None,
             "As_top": side[False]["As"], "As_cap": As_cap, "links": links, "links_req": links_calc,
             "links_min": links_low, "links_max": np.broadcast_to(sh["links_max"], xs.shape)}
     return checks, data, notes

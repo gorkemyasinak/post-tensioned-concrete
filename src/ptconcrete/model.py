@@ -55,6 +55,26 @@ class Reinforcement:
 
 
 @dataclass
+class Columns:
+    """Columns above and below the supports (equivalent frame); see ``analysis.frame``.
+
+    The dimension of a column in the span direction (c1) is the support width. Lists hold one
+    value per support; 0 means no column. Heights are clear lengths from the face of the member
+    (soffit for the column below, top surface for the column above) to the far end.
+    """
+
+    c2: list[float]                       # column dimension across the span [mm]
+    below: list[float]                    # clear length of the column below [m]
+    above: list[float]                    # clear length of the column above [m]
+    far_end: list[str]                    # "fixed" or "pinned"
+    Ec: float | None = None               # modulus of the column concrete [MPa]; None: that of the member
+    frame: str = "interior"               # two-way slabs: "interior" or "edge" frame
+    transverse_span: float | None = None  # l2 [m]; None: from the strip width
+    rigid_joint: bool = True              # rigid column inside the member, stiffened member inside the column
+    torsional_member: bool | None = None  # None: ACI two-way slabs yes, otherwise no
+
+
+@dataclass
 class Model:
     title: str
     code: str
@@ -79,6 +99,7 @@ class Model:
     cgs_refs: list[dict] | None = None   # how the CGS input was measured, per span (for the report)
     bonded: bool = False             # tendons bonded to the concrete (grouted ducts) or unbonded
     reinforcement: Reinforcement = field(default_factory=Reinforcement)
+    columns: Columns | None = None   # column geometry of the supports (equivalent frame)
 
     @property
     def lay(self) -> Layout:
@@ -93,7 +114,9 @@ class Model:
     @property
     def simply_supported(self) -> bool:
         """One span without rotational restraint at its supports."""
-        return len(self.spans) == 1 and not any(k and k > 0 for k in (self.rot_springs or []))
+        cols = self.columns
+        framed = cols is not None and any(b > 0 or a > 0 for b, a in zip(cols.below, cols.above))
+        return len(self.spans) == 1 and not framed and not any(k and k > 0 for k in (self.rot_springs or []))
 
     @property
     def Aps(self) -> float:
@@ -262,7 +285,53 @@ def model_from_dict(d: dict) -> Model:
                  support_widths=[float(w) for w in widths] if widths is not None else None,
                  elements_per_span=int(proj.get("elements_per_span", 120)), end_zone=end_zone,
                  layout=layout, cgs_refs=cgs_refs, bonded=bool(d["strand"].get("bonded", False)),
-                 reinforcement=_reinforcement(d.get("reinforcement", {}), code, layout.sections))
+                 reinforcement=_reinforcement(d.get("reinforcement", {}), code, layout.sections),
+                 columns=_columns(sup, len(spans) + 1, widths, springs))
+
+
+SUPPORT_KEYS = {"width", "rot_stiffness", "column_c2", "column_below", "column_above", "column_far_end",
+                "column_Ec", "frame", "transverse_span", "rigid_joint", "torsional_member"}
+
+
+def _columns(sup: dict, n: int, widths, springs) -> Columns | None:
+    """Column geometry from the [supports] table (n supports)."""
+    unknown = set(sup) - SUPPORT_KEYS
+    if unknown:
+        raise ValueError(f"supports: unknown key(s) {', '.join(sorted(unknown))}")
+    if not any(k in sup for k in ("column_c2", "column_below", "column_above")):
+        return None
+
+    def per(key):
+        v = sup.get(key, 0.0)
+        v = [v] * n if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+        if not isinstance(v, (list, tuple)) or len(v) != n or any(float(q) < 0 for q in v):
+            raise ValueError(f"supports.{key} needs one value per support ({n}) or a single number, not negative")
+        return [float(q) for q in v]
+    below, above, c2 = per("column_below"), per("column_above"), per("column_c2")
+    far = sup.get("column_far_end", "fixed")
+    far = [far] * n if isinstance(far, str) else list(far)
+    if len(far) != n or any(f not in ("fixed", "pinned") for f in far):
+        raise ValueError("supports.column_far_end must be 'fixed' or 'pinned', one value or one per support")
+    for k in range(n):
+        if below[k] <= 0 and above[k] <= 0:
+            continue
+        if c2[k] <= 0 or not widths or widths[k] <= 0:
+            raise ValueError(f"supports: the column at support S{k + 1} needs its dimensions: width (in the span "
+                             "direction) and column_c2 (across the span), both in mm")
+        if springs and springs[k] and springs[k] > 0:
+            raise ValueError(f"supports: support S{k + 1} has both a column and a rot_stiffness; give one of them")
+    frame = sup.get("frame", "interior")
+    if frame not in ("interior", "edge"):
+        raise ValueError("supports.frame must be 'interior' or 'edge'")
+    Ec, l2 = sup.get("column_Ec"), sup.get("transverse_span")
+    if Ec is not None and float(Ec) <= 0:
+        raise ValueError("supports.column_Ec must be positive")
+    if l2 is not None and float(l2) <= max(c2) / 1000.0:
+        raise ValueError("supports.transverse_span [m] must be larger than the column dimension column_c2")
+    tm = sup.get("torsional_member")
+    return Columns(c2=c2, below=below, above=above, far_end=far, Ec=float(Ec) if Ec is not None else None,
+                   frame=frame, transverse_span=float(l2) if l2 is not None else None,
+                   rigid_joint=bool(sup.get("rigid_joint", True)), torsional_member=None if tm is None else bool(tm))
 
 
 def load_model(path: str | Path) -> Model:

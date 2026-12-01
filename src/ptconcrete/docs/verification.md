@@ -29,7 +29,13 @@ Tolerances are never widened to make a case pass without a written reason in the
   flexural strength with bonded and unbonded tendons and bars (rectangular and T-sections, both
   codes), one-way shear strength, minimum reinforcement values, factored actions and the
   cracking moment (V20-V24, hand calculations written out in each case); the required bar area
-  and links (V25: closed-form hand values and a re-analysis with the required reinforcement).
+  and links (V25: closed-form hand values and a re-analysis with the required reinforcement);
+  the bars for the tension at transfer, A<sub>cf</sub> with the orthogonal strip and f<sub>ctm,fl</sub> in the
+  EC2 cracking rule (V27).
+* **Verified against a published hand calculation** (StructurePoint flat plate example, ACI
+  318-14 equivalent frame method): column, torsional and equivalent column stiffness, the
+  slab-beam factors and the moments of a three-span frame at the centrelines and faces of the
+  supports, within 0.5 % (V26: 16 values).
 * **Verified against published third-party results** (ADAPT-PT/RC 20 verification manual):
   the equivalent (balancing) loads of reversed parabolas, to the printed precision (V16: four
   spans, 20 values); and a complete two-span T-beam on columns - moments from loads, prestress

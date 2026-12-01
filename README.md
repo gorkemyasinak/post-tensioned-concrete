@@ -19,6 +19,8 @@ Research and an open, verified calculation tool for **post-tensioned (PT) concre
 * **strength checks with non-prestressed reinforcement**: flexural strength (bonded and unbonded tendons, bars),
   minimum reinforcement and one-way shear, with factored moments that include the secondary moment
   (punching shear is not checked)
+* **equivalent frame**: supports restrained by their columns (column, torsional member and joint
+  stiffness from the geometry, ACI 318-14 8.11), with the moments the columns take
 * **required reinforcement**: diagrams of the bar area and of the links needed along the member, and a
   table per critical section (each span and each support)
 * a self-contained HTML report with a built-in **user manual, theory manual and verification results**
@@ -39,7 +41,7 @@ pip install -e ".[dev]"
 ptconcrete gui               # graphical user interface in the browser
 ptconcrete example flat_slab_strip_aci > slab.toml
 ptconcrete run slab.toml -o slab.html
-ptconcrete verify            # 25 verification cases
+ptconcrete verify            # 27 verification cases
 pytest
 ```
 

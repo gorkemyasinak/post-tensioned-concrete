@@ -1,0 +1,98 @@
+# Example 4 - the flat slab strip of Example 1 on its columns: equivalent frame (ACI 318-19)
+# Units: spans in m, section and CGS in mm, stresses in MPa, loads in kN/m2 (see [loads]).
+# Friction values below are TYPICAL monostrand values used for illustration only:
+# take mu and K from the ETA / supplier data of the system actually used.
+
+[project]
+title  = "Example 4 - PT flat slab on columns, equivalent frame (ACI 318-19)"
+code   = "ACI318-19"          # "ACI318-19" or "EC2-2004"
+member = "two-way slab"       # "two-way slab" or "beam"
+
+[section]
+type = "rectangle"
+b = 8000      # design strip width [mm]
+h = 250       # slab thickness [mm]
+
+[concrete]
+fc  = 35      # f'c [MPa]
+fci = 25      # strength at stressing [MPa]
+density = 25  # kN/m3
+
+[strand]
+type  = "A416-270-0.5"        # preset (see user manual) or give area/fpk/fp01k/Ep
+count = 23                    # strands in the strip
+bonded = false                # unbonded monostrands (true: bonded tendons in grouted ducts)
+
+[stressing]
+end = "left"                  # "left", "right" or "both"
+sigma_jack = 0.80             # <= 1.0: ratio of fpk ; > 1.0: stress in MPa
+anchor_set = 6                # wedge draw-in [mm]
+groups = 4                    # sequential stressing groups (elastic shortening)
+
+[friction]
+convention = "ACI"            # P = Pj exp(-(mu*alpha + K*x))
+mu = 0.07                     # 1/rad
+K_per_ft = 0.001              # wobble per ft (converted to per m internally)
+
+[long_term]
+method = "lump_sum"           # "lump_sum", "ec2" or "none"
+loss = 100                    # MPa
+
+[loads]
+superimposed_dead = 1.5       # kN/m2
+live = 3.0                    # kN/m2
+load_unit = "kN/m2"           # multiplied by the strip width
+psi2 = 0.3                    # sustained part of live load
+live_pattern = true
+
+# Non-prestressed (bonded) reinforcement: totals for the strip [mm2]. Bottom bars per span,
+# top bars per support. Used for the flexural strength and the minimum bonded reinforcement.
+[reinforcement]
+fy = 420                      # MPa
+axis_bottom = 30              # soffit to the centroid of the bottom bars [mm]
+axis_top = 30                 # top surface to the centroid of the top bars [mm]
+bottom = [1600, 0, 1600]      # e.g. 15 dia. 12 in the end spans
+top = [1500, 2100, 2100, 1500]
+
+# Column widths in the span direction (mm), one per support. Over interior columns the tendon
+# runs flat between the column faces (flat-top profile). At the exterior supports the simple
+# parabola from the anchor is kept, so the width there only affects the drawing.
+[supports]
+width = [400, 600, 600, 400]
+
+# Columns (equivalent frame). The width above is the column dimension in the span direction (c1);
+# column_c2 is the dimension across the span. Heights are clear lengths from the slab soffit
+# (below) and from the slab top (above) to the far end of the column; 0 = no column on that side.
+column_c2    = [400, 600, 600, 400]   # mm
+column_below = [3.0, 3.0, 3.0, 3.0]   # m
+column_above = [3.0, 3.0, 3.0, 3.0]   # m (an intermediate floor)
+column_far_end = "fixed"              # or "pinned"; one value or one per support
+frame = "interior"                    # "interior": slab on both sides of the column line; "edge"
+
+# Tendon profile by CGS (height of strand centroid above the soffit, mm)
+[[spans]]
+length = 8.0
+cgs_left = 125                # exterior anchor at mid-depth
+cgs_low = 35
+cgs_right = 215
+low_at = 0.45
+infl_left = 0.0               # simple parabola from the exterior anchor
+infl_right = 0.10
+
+[[spans]]
+length = 9.0
+cgs_left = 215
+cgs_low = 35
+cgs_right = 215
+low_at = 0.5
+infl_left = 0.10
+infl_right = 0.10
+
+[[spans]]
+length = 8.0
+cgs_left = 215
+cgs_low = 35
+cgs_right = 125
+low_at = 0.55
+infl_left = 0.10
+infl_right = 0.0
