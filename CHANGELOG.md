@@ -3,7 +3,10 @@
 One section per released version (`## vX.Y.Z`). The section of the version in
 `pyproject.toml` becomes the GitHub release notes automatically.
 
-## v0.4.0 - unreleased - equivalent frame
+## v0.4.0 - 2026-12-01 - equivalent frame, strength checks and required reinforcement
+
+This release also contains everything listed under v0.3.0 in CHANGELOG.md (reinforcement, strength
+checks, required reinforcement), which was not published on its own.
 
 ### Added
 
