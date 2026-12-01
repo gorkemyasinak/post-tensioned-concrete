@@ -11,7 +11,9 @@ Steps (each documented in docs/theory.md):
  7. External moments: self weight, superimposed dead, live (pattern envelope)
  8. Fibre stresses at transfer, service (total) and sustained (quasi-permanent)
  9. Equivalent (balancing) loads per parabolic segment and per span
-10. Code checks (stressing limits, stress limits, precompression) and ULS demand
+10. Code checks (stressing limits, stress limits, precompression)
+11. Ultimate limit state: factored moments and shears, flexural strength, minimum
+    reinforcement and one-way shear (analysis/strength.py)
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from ..losses.long_term import ec2_time_dependent_loss
 from ..losses.relaxation import ec2_relaxation_ratio
 from ..model import Model
 from ..section import SectionProps
+from . import strength as _strength
 from .beam import ContinuousBeam
 
 
@@ -88,6 +91,9 @@ class Results:
     precompression: float
     notes: list[str] = field(default_factory=list)
     steps: list[dict] = field(default_factory=list)   # changes of section: support, centroid shift, P, moment
+    Vu_max: np.ndarray | None = None                  # factored shear envelope at the stations [kN], dM/dx
+    Vu_min: np.ndarray | None = None
+    strength: dict = field(default_factory=dict)      # ULS results for the report (analysis/strength.py)
 
 
 def _nodes(model: Model, supports: list[float]) -> np.ndarray:
@@ -180,6 +186,14 @@ def analyse(model: Model) -> Results:
     r_sw = beam.solve(q=sw_sp[span_of_el])
     xs = r_sw.x
     M_sw = r_sw.M
+    le = np.diff(x)
+
+    def shear(M: np.ndarray, q: np.ndarray | float = 0.0) -> np.ndarray:
+        """Shear V = dM/dx at the stations [kN] from the end moments and the load of every element."""
+        pairs = M.reshape(-1, 2)
+        mean = (pairs[:, 1] - pairs[:, 0]) / le
+        half = np.broadcast_to(np.asarray(q, dtype=float), le.shape) * le / 2.0
+        return np.column_stack([mean + half, mean - half]).ravel()
 
     def node_avg(Mst: np.ndarray) -> np.ndarray:
         pairs = Mst.reshape(-1, 2)
@@ -204,16 +218,21 @@ def analyse(model: Model) -> Results:
     q_sdl_sp = model.loads.superimposed_dead * w_sp
     q_ll_sp = model.loads.live * w_sp
     M_sdl = beam.solve(q=q_sdl_sp[span_of_el]).M
-    ll_parts = []
+    V_dead = shear(M_sw, sw_sp[span_of_el]) + shear(M_sdl, q_sdl_sp[span_of_el])
+    ll_parts, vl_parts = [], []
     for j in range(nsp):
         qj = np.where(span_of_el == j, q_ll_sp[j], 0.0)
         ll_parts.append(beam.solve(q=qj).M)
-    ll_parts = np.array(ll_parts)
+        vl_parts.append(shear(ll_parts[-1], qj))
+    ll_parts, vl_parts = np.array(ll_parts), np.array(vl_parts)
     if model.loads.live_pattern:
         M_ll_max = np.clip(ll_parts, 0, None).sum(axis=0)
         M_ll_min = np.clip(ll_parts, None, 0).sum(axis=0)
+        V_ll_max = np.clip(vl_parts, 0, None).sum(axis=0)
+        V_ll_min = np.clip(vl_parts, None, 0).sum(axis=0)
     else:
         M_ll_max = M_ll_min = ll_parts.sum(axis=0)
+        V_ll_max = V_ll_min = vl_parts.sum(axis=0)
     M_ll_all = ll_parts.sum(axis=0)
 
     # 5 long-term
@@ -333,7 +352,7 @@ def analyse(model: Model) -> Results:
                 checks.append(check_max(f"{stt.name.capitalize()} tension, {fib} fibre{where}", tmax,
                                         lim_c[ten_key], f"x = {xt:.2f} m",
                                         "Exceeding f_ctm: section cracks - crack-width check required "
-                                        "(not implemented in v0.1)" if adv and tmax > lim_c[ten_key].value else ""))
+                                        "(not implemented)" if adv and tmax > lim_c[ten_key].value else ""))
             checks.append(check_max(f"{stt.name.capitalize()} compression, {fib} fibre{where}", cmin,
                                     lim_c[comp_key], f"x = {xc:.2f} m"))
 
@@ -377,18 +396,32 @@ def analyse(model: Model) -> Results:
                       "guidance value", c.verified, True)
         checks.append(c)
 
-    # ULS demand (capacity not implemented in v0.1)
+    # 11 ultimate limit state: factored actions (secondary effects of prestress with their own factor)
     gf = code.LOAD_FACTORS
-    Mu_dead = gf["dead"] * (M_sw + M_sdl) + gf["secondary"] * M2_e
-    Mu_max = Mu_dead + gf["live"] * M_ll_max
-    Mu_min = Mu_dead + gf["live"] * M_ll_min
-    notes.append(f"ULS demand uses {code.LOAD_FACTOR_CLAUSE}. Flexural capacity check is not implemented "
-                 f"in v0.1 - see the roadmap in the user manual.")
+    V2_e = shear(M2_e)
+
+    def factored(dead, live_max, live_min, secondary):
+        hi = gf["dead"] * dead + gf["live"] * live_max
+        lo = gf["dead"] * dead + gf["live"] * live_min
+        if code.DEAD_ONLY_FACTOR:                     # ACI Eq. 5.3.1a
+            hi = np.maximum(hi, code.DEAD_ONLY_FACTOR * dead)
+            lo = np.minimum(lo, code.DEAD_ONLY_FACTOR * dead)
+        return hi + gf["secondary"] * secondary, lo + gf["secondary"] * secondary
+
+    Mu_max, Mu_min = factored(M_sw + M_sdl, M_ll_max, M_ll_min, M2_e)
+    Vu_max, Vu_min = factored(V_dead, V_ll_max, V_ll_min, V2_e)
+    notes.append(f"ULS demand uses {code.LOAD_FACTOR_CLAUSE}.")
     if model.loads.live_pattern:
         notes.append("Live load: envelope of every span-loading pattern (influence superposition).")
+    uls_checks, uls, uls_notes = _strength.evaluate(
+        model, code, xs=xs, span_of_st=span_of_st, profile=profile, sigma_st=_interp_stations(xs, x, s_eff),
+        e_st=e_st, Mu_max=Mu_max, Mu_min=Mu_min, Vu_max=Vu_max, Vu_min=Vu_min, service=st_total)
+    checks += uls_checks
+    notes += uls_notes
 
     limits = {**{f"tendon:{k}": v for k, v in lim_t.items()}, **{f"concrete:{k}": v for k, v in lim_c.items()}}
     return Results(model, profile, props, x, cgs_m * 1000.0, e, theta_l, s_fr, s_set, s_t, s_eff,
                    loss_es, loss_lt, anchor_info, elong, xs, M1_e, M2_e, M2_t, M1_t, M_sw, M_sdl,
                    M_ll_max, M_ll_min, Mu_max, Mu_min, [st_transfer, st_total, st_sust],
-                   seg_loads, point_loads, span_balance, checks, limits, precomp, notes, steps)
+                   seg_loads, point_loads, span_balance, checks, limits, precomp, notes, steps,
+                   Vu_max, Vu_min, uls)

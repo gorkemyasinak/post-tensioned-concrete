@@ -1,6 +1,6 @@
 # ptconcrete - User manual
 
-**Version 0.2.0 (development preview).** ptconcrete analyses post-tensioned (PT) concrete members
+**Version 0.3.0 (development preview).** ptconcrete analyses post-tensioned (PT) concrete members
 along their length: it builds the tendon profile from CGS heights, computes prestress losses,
 primary and secondary (hyperstatic) moments, equivalent (balancing) loads, fibre stresses, and
 checks them against ACI 318-19 or EN 1992-1-1:2004 limits. Every result is shown in a
@@ -209,6 +209,7 @@ within a span; consecutive spans can have different dimensions (see
 | `type` | Preset name (see `ptconcrete strands`): `Y1860S7-15.7`, `Y1860S7-15.2`, `Y1860S7-12.9`, `A416-270-0.5`, `A416-270-0.6` |
 | `count` | Number of strands in the analysed member / strip |
 | `area`, `fpk`, `fp01k`, `Ep` | Override preset values, or define a custom strand (then all four are required) |
+| `bonded` | `true` for tendons in grouted ducts, `false` (default) for unbonded tendons. Used by the strength checks: it selects the tendon stress at ultimate and the minimum reinforcement rule |
 
 All strands are treated as one resultant tendon with the CGS profile.
 
@@ -260,6 +261,36 @@ with EN 1992-1-1 Annex B or the `structuralcodes` library).
 | `live_pattern` | true | Envelope of live load on every combination of spans |
 
 Self weight is always included (A × density).
+
+### `[reinforcement]` (optional)
+
+Non-prestressed bars and shear links, used by the strength checks. Without this table the member
+has tendons only. Areas are **totals for the analysed section** (the whole strip width or beam).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `fy` | 420 (ACI), 500 (EC2) | Yield strength of the longitudinal bars [MPa] (EC2: f<sub>yk</sub>) |
+| `Es` | 200000 | Modulus of the bars [MPa] |
+| `axis_bottom` | 40 | Distance from the soffit to the centroid of the bottom bars [mm] |
+| `axis_top` | 40 | Distance from the top surface to the centroid of the top bars [mm] |
+| `bottom` | 0 | Bottom bars [mm²]: one value **per span**, or one number for all spans |
+| `top` | 0 | Top bars [mm²]: one value **per support**, or one number for all supports |
+| `fyt` | = `fy` | Yield strength of the links [MPa] (EC2: f<sub>ywk</sub>); ACI uses at most 420 MPa |
+| `links` | 0 | Vertical links A<sub>v</sub>/s [mm²/m]: one value per span, or one number for all spans |
+
+```toml
+[reinforcement]
+fy = 420
+axis_bottom = 30
+axis_top = 30
+bottom = [1600, 0, 1600]         # per span
+top = [1500, 2100, 2100, 1500]   # per support
+links = [0, 0, 0]                # Av/s per span, e.g. two legs of 8 mm at 200 mm = 503
+```
+
+A station uses the bottom bars of its span for sagging moments and the top bars of the nearest
+support for hogging moments. The program does not check where bars are curtailed or how they are
+anchored, and it ignores bars that end up in the compression zone.
 
 ### `[[spans]]` (one block per span, left to right)
 
@@ -402,6 +433,7 @@ and exaggerated vertically, with CGS values at supports and low points.
 | **Equivalent loads** | Upward load of each parabolic segment compared with self weight and dead load; concentrated tendon forces |
 | **Moments** | Primary, secondary and total prestress moments; external service moments; factored (ULS) demand including 1.0·M2 |
 | **Stresses** | Top and bottom fibre stress envelopes at transfer, service and sustained loading with limits |
+| **Strength** | Factored moments against the flexural strength along the member; the section calculation at the governing station of each span and support; minimum reinforcement; **required longitudinal reinforcement** drawn on the member, coloured by what governs (strength, cracking rule or minimum reinforcement), its components, and a table per span and support; one-way shear; **required shear reinforcement** along the member |
 | **Checks** | Every check with demand, limit, ratio, clause and verification status |
 | **User manual / Theory / Verification** | This documentation and the verification results |
 
@@ -425,17 +457,63 @@ permanent load; values above 100 % can cause camber and tension at transfer.
 | Concrete stress in service (tension, compression) | ✓ (two-way slab 0.5√f'c, beam Class U 0.62√f'c) | ✓ (tension vs f<sub>ctm</sub>, reference only) |
 | Sustained compression | ✓ 0.45 f'c | ✓ 0.45 f<sub>ck</sub> |
 | Minimum average precompression (two-way slab) | ✓ 0.9 MPa | guidance 0.7 MPa (TR43, not EC2) |
-| ULS flexural demand incl. secondary moment | demand only | demand only |
+| Flexural strength, every station; governing station per span (sagging) and per support (hogging) | φM<sub>n</sub> ≥ M<sub>u</sub>: f<sub>ps</sub> of 20.3.2.3.1 (bonded) or 20.3.2.4.1 (unbonded), 0.85 f'c block, φ of Table 21.2.2 | M<sub>Rd</sub> ≥ M<sub>Ed</sub>: rectangular block of 3.1.7(3); bonded tendon by strain compatibility, unbonded σ<sub>p,eff</sub> + 100 MPa |
+| Minimum reinforcement, bonded tendons | φM<sub>n</sub> ≥ 1.2 M<sub>cr</sub> (7.6.2.1 / 8.6.2.2 / 9.6.2.1) | A<sub>s,min</sub> of Eq. 9.1N - advisory, see below |
+| Minimum reinforcement, unbonded tendons | beam: A<sub>s,min</sub> = 0.004 A<sub>ct</sub> (9.6.2.3) | A<sub>s,min</sub> of Eq. 9.1N and M<sub>Rd</sub> ≥ 1.15 M<sub>cr</sub> (9.2.1.1(4)) |
+| Minimum bonded reinforcement, two-way slab | Table 8.6.2.3: N<sub>c</sub>/(0.5 f<sub>y</sub>) in positive moment regions, 0.00075 A<sub>cf</sub> at supports | - |
+| One-way shear, per span, outside the support zones | φ(V<sub>c</sub> + V<sub>s</sub>) ≥ V<sub>u</sub>: Table 22.5.6.2, 22.5.8.5.3, 22.5.1.2 | V<sub>Rd,c</sub> of 6.2.2, or links by 6.2.3 (variable strut inclination) |
+| Minimum shear reinforcement (beams) | Table 9.6.3.4 where V<sub>u</sub> > 0.5 φV<sub>c</sub> | Eq. 9.5N everywhere |
 
-**Not yet implemented in v0.1:** flexural capacity (f<sub>ps</sub> functions exist but are not yet
-wired to a section capacity check), shear, punching shear, deflection, crack width, anchorage
-zone, minimum bonded reinforcement, fire, seismic provisions.
+In the Checks tab the limit of every row is written with its direction: **≤** for limits the demand
+may not exceed and **≥** for minimum requirements (minimum precompression, minimum reinforcement).
+
+**How the strength checks work, and what they leave out**
+
+* The factored moments and shears include the secondary effects of prestress with a factor of 1.0.
+  ACI: the larger of 1.4D and 1.2D + 1.6L; EC2: 1.35G + 1.5Q.
+* Moments are those at the **support centrelines**: no reduction to the face of the support and no
+  redistribution. This is on the safe side; a hogging check that fails narrowly may pass at the face.
+* *Bars for strength* in the note of a flexure row is the bar area with which the strength would
+  equal the factored moment at that station. The minimum reinforcement rules may ask for more.
+* **Required reinforcement.** Besides checking the bars and links you entered, the program
+  computes what is needed. *Required longitudinal reinforcement* is drawn on the member (the thick
+  line with its supports), top bars above it and bottom bars below: the **resultant**, that is at
+  every station the largest of the area for strength, the area for the cracking rule and the
+  minimum reinforcement. The line is coloured by **what governs** there, and a label at the
+  critical section of every span and support gives the required area and its reason - for the
+  minimum reinforcement together with its ratio (for example *min. 0.182 % bt·d*). The dashed line
+  is what you provided. The second diagram shows the components separately (for strength,
+  minimum, provided). The table has one
+  row per critical section: each span (bottom bars, sagging) and each support (top bars, hogging),
+  with the largest area for strength and where it occurs, the area for the cracking rule where it
+  applies, the minimum with the ratio it comes from, *Required* = the largest of these, *Governs*,
+  and the ratios ρ = A<sub>s</sub>/(b<sub>w</sub>·d) of the required and of the provided bars. *Required shear reinforcement*
+  is the same for the links [mm²/m]: links for strength, minimum links and links provided; the
+  shear table gives the largest values of each span. A dash means the section is too small (more
+  than 4 % bars, or shear above the limit on V<sub>s</sub> / V<sub>Rd,max</sub>). To design a member, run it
+  without bars, enter the required values, and run again - the bars change the effective depth
+  for shear, so read the links from the second run. The values are areas only: bar diameter,
+  spacing, curtailment and anchorage are not designed.
+* Two-way slabs: A<sub>cf</sub> is taken as the gross area of the analysed strip (the code asks for the
+  greater of the two orthogonal strips), and the 0.00075 A<sub>cf</sub> rule is applied at every support
+  (it applies where the support is a column).
+* EC2 with bonded tendons: Eq. 9.1N is compared with the bars alone and reported as *advisory*,
+  because the code does not say whether bonded tendons count; the note gives the equivalent area
+  with them.
+* Shear: the vertical component of the tendon force is not deducted (safe side). ACI members with
+  A<sub>ps</sub>f<sub>se</sub> < 0.4(A<sub>ps</sub>f<sub>pu</sub> + A<sub>s</sub>f<sub>y</sub>) fall under 22.5.5, which is not implemented: the row
+  is then marked advisory. EC2: the web width is not reduced for ducts (6.2.3(6)).
+* **Punching shear is not checked** - the model is a strip and has no column geometry. For a flat
+  slab this is usually the governing shear check and must be done separately.
+
+**Not yet implemented:** punching shear, deflection, crack width, anchorage zone, structural
+integrity reinforcement, bar curtailment and anchorage, torsion, fire, seismic provisions.
 
 ## Code value register
 
 Every numerical code value used by the program, with its status.
 
-* **checked** - compared on 2026-11-30 with the code text: ACI 318-19 (inch-pound edition;
+* **checked** - compared on 2026-11-30 (strength provisions: 2026-12-01) with the code text: ACI 318-19 (inch-pound edition;
   coefficients that depend on the unit system were compared with the SI-metric column of the
   code's own table of equivalent equations) and EN 1992-1-1:2004 (English version incorporating
   the corrigenda of 2008 and 2010).
@@ -458,17 +536,36 @@ applies every condition of the clause: the simplifications are listed below the 
 | ACI 318-19 | Two-way slab service tension 0.5√f'c | 8.3.4.1 / Table 24.5.2.1 | checked |
 | ACI 318-19 | Class U tension limit 0.62√f'c | Table 24.5.2.1 | checked |
 | ACI 318-19 | Minimum average precompression 0.9 MPa | 8.6.2.1 | **unverified** - the checked text gives 125 psi (0.86 MPa); 0.9 MPa is the SI edition's value |
-| ACI 318-19 | f<sub>ps</sub> unbonded (ℓ<sub>n</sub>/h ≤ 35 and > 35) | Table 20.3.2.4.1 | checked (not used in a check yet) |
-| ACI 318-19 | f<sub>ps</sub> bonded, γ<sub>p</sub> | Eq. 20.3.2.3.1, Table 20.3.2.3.1 | checked (not used in a check yet) |
+| ACI 318-19 | f<sub>ps</sub> unbonded (ℓ<sub>n</sub>/h ≤ 35 and > 35) | Table 20.3.2.4.1 | checked |
+| ACI 318-19 | f<sub>ps</sub> bonded, γ<sub>p</sub> | Eq. 20.3.2.3.1, Table 20.3.2.3.1 | checked |
+| ACI 318-19 | Concrete strain 0.003; stress block 0.85 f'c over a = β<sub>1</sub>c | 22.2.2.1, 22.2.2.4.1 | checked |
+| ACI 318-19 | φ = 0.65 to 0.90 with ε<sub>t</sub>; ε<sub>ty</sub> = f<sub>y</sub>/E<sub>s</sub> (bars), 0.002 (prestressed) | Table 21.2.2, 21.2.2.1, 21.2.2.2 | checked |
+| ACI 318-19 | φ = 0.75 for shear | Table 21.2.1 | checked |
+| ACI 318-19 | f<sub>r</sub> = 0.62√f'c | Eq. 19.2.3.1 | checked |
+| ACI 318-19 | Bonded tendons: strength ≥ 1.2 × cracking load | 7.6.2.1, 8.6.2.2, 9.6.2.1 | checked |
+| ACI 318-19 | Unbonded tendons: A<sub>s,min</sub> = 0.004 A<sub>ct</sub> | 7.6.2.3, 9.6.2.3 | checked |
+| ACI 318-19 | Two-way slabs: none if f<sub>t</sub> ≤ 0.17√f'c; N<sub>c</sub>/(0.5 f<sub>y</sub>), f<sub>y</sub> ≤ 420 MPa; 0.00075 A<sub>cf</sub> | Table 8.6.2.3 | checked |
+| ACI 318-19 | V<sub>c</sub> = least of (0.05√f'c + 4.8 V<sub>u</sub>d<sub>p</sub>/M<sub>u</sub>), (0.05√f'c + 4.8), 0.42√f'c, not less than 0.17√f'c, times b<sub>w</sub>d | 22.5.6.2, Table 22.5.6.2 | checked |
+| ACI 318-19 | d ≥ 0.8h; √f'c ≤ 8.3 MPa; V<sub>s</sub> = A<sub>v</sub>f<sub>yt</sub>d/s, f<sub>yt</sub> ≤ 420 MPa; V<sub>s</sub> ≤ 0.66√f'c b<sub>w</sub>d | 22.5.2.1, 22.5.3.1, 22.5.8.5.3, 22.5.3.3, 22.5.1.2 | checked (8.3 MPa stands for 100 psi) |
+| ACI 318-19 | Minimum links: lesser of max(0.062√f'c, 0.35) b<sub>w</sub>/f<sub>yt</sub> and A<sub>ps</sub>f<sub>pu</sub>/(80 f<sub>yt</sub>d)·√(d/b<sub>w</sub>), where V<sub>u</sub> > 0.5φV<sub>c</sub> | 9.6.3.2, Table 9.6.3.4 | checked |
+| ACI 318-19 | Shear critical section h/2 from the face of the support (prestressed) | 9.4.3.2 | checked; its conditions (a)-(c) are assumed to hold |
 | ACI 318-19 | β<sub>1</sub> = 0.85 − 0.05(f'c − 28)/7, between 0.85 and 0.65 | Table 22.2.2.4.3 | line checked; SI bounds 28 / 55 MPa **unverified** (text: 4000 / 8000 psi) |
 | ACI 318-19 | E<sub>c</sub> = 4700√f'c (normalweight concrete) | Eq. 19.2.2.1.b | checked |
-| ACI 318-19 | Load factors 1.2D + 1.6L, secondary moment 1.0 | Eq. 5.3.1b, 5.3.11 | checked |
+| ACI 318-19 | Load factors 1.4D; 1.2D + 1.6L; secondary moment 1.0 | Eqs. 5.3.1a, 5.3.1b, 5.3.11 | checked |
 | EC2-2004 | σ<sub>p,max</sub> = min(0.8 f<sub>pk</sub>, 0.9 f<sub>p0.1k</sub>) | 5.10.2.1(1), Eq. 5.41 | checked |
 | EC2-2004 | σ<sub>pm0</sub> = min(0.75 f<sub>pk</sub>, 0.85 f<sub>p0.1k</sub>) | 5.10.3(2), Eq. 5.43 | checked |
 | EC2-2004 | Transfer compression 0.6 f<sub>ck</sub>(t) | 5.10.2.2(5), Eq. 5.42 | checked |
 | EC2-2004 | Service compression 0.6 f<sub>ck</sub> (characteristic), 0.45 f<sub>ck</sub> (quasi-permanent) | 7.2(2), 7.2(3) | checked |
 | EC2-2004 | Tension reference f<sub>ctm</sub> (section taken as uncracked below it; advisory) | 7.1(2) | checked; at transfer the Table 3.1 expression is used with f<sub>ck</sub>(t), not f<sub>ctm</sub>(t) of 3.1.2(9): **unverified** |
-| EC2-2004 | Δσ<sub>p,ULS</sub> = 100 MPa for unbonded tendons | 5.10.8(2) | checked (not used in a check yet) |
+| EC2-2004 | Δσ<sub>p,ULS</sub> = 100 MPa for unbonded tendons | 5.10.8(2) | checked |
+| EC2-2004 | γ<sub>c</sub> = 1.5, γ<sub>s</sub> = 1.15 (bars and prestressing steel), α<sub>cc</sub> = 1.0 | Table 2.1N, 3.1.6(1) | checked |
+| EC2-2004 | Rectangular block: λ = 0.8, η = 1.0 up to C50/60 (reduced above); ε<sub>cu3</sub> = 3.5 ‰ | 3.1.7(3), Table 3.1 | checked |
+| EC2-2004 | f<sub>pd</sub> = f<sub>p0.1k</sub>/γ<sub>s</sub>, horizontal top branch without strain limit | 3.3.6(6), (7) | checked |
+| EC2-2004 | A<sub>s,min</sub> = 0.26 f<sub>ctm</sub>/f<sub>yk</sub> b<sub>t</sub>d ≥ 0.0013 b<sub>t</sub>d | 9.2.1.1(1), Eq. 9.1N | checked |
+| EC2-2004 | Unbonded tendons: M<sub>Rd</sub> ≥ 1.15 M<sub>cr</sub> | 9.2.1.1(4) | checked; the clause does not name the tensile strength - f<sub>ctm</sub> is used |
+| EC2-2004 | V<sub>Rd,c</sub> with C<sub>Rd,c</sub> = 0.18/γ<sub>c</sub>, k, ρ<sub>l</sub> ≤ 0.02, k<sub>1</sub> = 0.15, v<sub>min</sub> = 0.035 k<sup>3/2</sup>√f<sub>ck</sub>, σ<sub>cp</sub> ≤ 0.2 f<sub>cd</sub> | 6.2.2(1), Eqs. 6.2.a, 6.2.b, 6.3N | checked; bonded tendons on the tension side are counted in A<sub>sl</sub> (interpretation) |
+| EC2-2004 | V<sub>Rd,s</sub>, V<sub>Rd,max</sub>, ν<sub>1</sub> = 0.6(1 − f<sub>ck</sub>/250), α<sub>cw</sub>, 1 ≤ cot θ ≤ 2.5 | 6.2.3(3), Eqs. 6.8, 6.9, 6.6N, 6.7N | checked; z = 0.9d is the usual approximation |
+| EC2-2004 | ρ<sub>w,min</sub> = 0.08√f<sub>ck</sub>/f<sub>yk</sub> | 9.2.2(5), Eq. 9.5N | checked |
 | EC2-2004 | Friction Eq. 5.45, elastic shortening Eq. 5.44 with j = (n−1)/2n | 5.10.5.1, 5.10.5.2 | checked |
 | EC2-2004 | Time-dependent losses Eq. 5.46 | 5.10.6(2) | checked |
 | EC2-2004 | Relaxation Eqs. 3.28-3.30, μ = σ<sub>pi</sub>/f<sub>pk</sub>, final value at 500 000 h | 3.3.2(7), (8) | checked |
@@ -493,15 +590,20 @@ Where the program is simpler than the ACI 318-19 text (on the safe side unless n
   program does not check.
 * **Jacking force.** The table also limits jacking to the maximum force recommended by the
   anchorage supplier; that value is not an input and is not checked.
-* **Load combinations.** Only Eq. 5.3.1b without the roof / snow / rain term is formed; 1.4D
-  (Eq. 5.3.1a) is not. This is not on the safe side for members with very little live load.
+* **Load combinations.** Eqs. 5.3.1a (1.4D) and 5.3.1b (1.2D + 1.6L) are formed, without the roof /
+  snow / rain term; wind and earthquake combinations are not.
+* **Flanged sections.** ρ<sub>p</sub> of the f<sub>ps</sub> expressions is formed with the width of the compression
+  face. Compression reinforcement is never counted, so the conditions the code attaches to it do
+  not arise.
+* **f<sub>se</sub> below 0.5 f<sub>pu</sub>.** The f<sub>ps</sub> expressions do not apply; the program then uses
+  f<sub>ps</sub> = f<sub>se</sub> and says so in the notes.
 
 When a value is verified, its `verified` flag in `src/ptconcrete/codes/` is set to `True`, the
 clause reference is corrected if needed, and this table is updated.
 
 ## Scope, limitations and roadmap
 
-**Assumptions in v0.1**
+**Assumptions**
 
 * One resultant tendon per member (all strands follow the same CGS profile).
 * Section constant within a span (it may differ from span to span), gross uncracked section,
@@ -516,15 +618,16 @@ clause reference is corrected if needed, and this table is updated.
 
 **Roadmap**
 
-1. Flexural strength (bonded/unbonded, with mild reinforcement) and minimum bonded reinforcement.
-2. One-way shear (V<sub>ci</sub>/V<sub>cw</sub>; EC2 6.2.2/6.2.3) and punching shear for flat plates.
+1. Punching shear for flat plates (needs the column dimensions and the moment transferred).
+2. Detailed shear method V<sub>ci</sub>/V<sub>cw</sub> (ACI 22.5.6.3), 22.5.5 for lightly prestressed members,
+   moments at support faces, moment redistribution, bar curtailment.
 3. Further profile types (harped, straight length at anchorages), cantilevers, changes of
    section within a span (drop panels, haunches), multiple tendons, plan (horizontal) curvature.
 4. Deflection (immediate and long-term) and crack width.
 5. Verification of all code values against licensed texts; National Annex parameters
    (Turkish NA); EN 1992-1-1:2023 and ACI 318-25 modules.
 6. Cross-checks against ADAPT-Builder, RAM Concept and SAFE models (see Verification).
-7. Option to check slab stresses and moments at support faces instead of centrelines.
+7. Option to check slab stresses at support faces instead of centrelines.
 8. GUI: drag-to-edit tendon points, unit system switch, hosted version that needs no installation.
 
 ## Command-line reference

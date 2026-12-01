@@ -71,6 +71,8 @@ const GROUPS = [
    ["A416-270-0.5", "ASTM A416 Gr.270 0.5 in (98.7 mm²)"], ["A416-270-0.6", "ASTM A416 Gr.270 0.6 in (140 mm²)"]],
    help: "Preset strand data (area, fpk, fp0.1k, Ep). Confirm against the supplier certificate / ETA."},
   {p: "strand.count", label: "Number of strands", unit: "-", step: 1, help: "Strands in the analysed member or slab strip."},
+  {p: "strand.bonded", label: "Bonded tendons (grouted ducts)", type: "checkbox",
+   help: "Tick for tendons in grouted ducts; leave empty for unbonded tendons (greased and sheathed monostrand). It decides the tendon stress at ultimate (ACI fps of 20.3.2.3.1 or 20.3.2.4.1; EC2 strain compatibility or +100 MPa) and which minimum reinforcement rule applies."},
  ]},
  {title: "Stressing", fields: [
   {p: "stressing.end", label: "Stressing end", type: "select", options: [["left", "Left"], ["right", "Right"], ["both", "Both ends"]],
@@ -106,7 +108,17 @@ const GROUPS = [
   {p: "loads.psi2", label: "Sustained live fraction ψ2", unit: "-", help: "Quasi-permanent part of live load used in the sustained stress check (e.g. 0.3)."},
   {p: "loads.live_pattern", label: "Live load patterning", type: "checkbox", help: "Envelope of live load on every combination of spans."},
  ]},
+ {title: "Reinforcement", note: "Non-prestressed bars and links for the strength checks. Areas are totals for the analysed section (slab strip or beam). 0 = none.", fields: [
+  {p: "reinforcement.fy", label: "Bar yield strength fy", unit: "MPa", help: "Yield strength of the longitudinal bars (EC2: fyk), e.g. 420 or 500 MPa."},
+  {p: "reinforcement.axis_bottom", label: "Bottom bars from soffit", unit: "mm", help: "Distance from the soffit to the centroid of the bottom bars (cover + link + half a bar)."},
+  {p: "reinforcement.axis_top", label: "Top bars from top", unit: "mm", help: "Distance from the top surface to the centroid of the top bars."},
+  {p: "reinforcement.fyt", label: "Link yield strength fyt", unit: "MPa", help: "Yield strength of the shear links (EC2: fywk). ACI limits the value used to 420 MPa."},
+ ]},
 ];
+
+const HELP_REINF = "Bottom bars: area in each span, used for sagging moments in that span. Top bars: area over each support, used for hogging moments " +
+ "in the half spans next to it. Links: area of the legs divided by their spacing, Av/s (for example two legs of 8 mm at 200 mm = 503 mm²/m). " +
+ "The program does not check where bars are curtailed or how they are anchored.";
 
 const HELP_SUPPORTS = "One row per support, left to right. CGS = height of the strand centroid above the soffit at the support. " +
  "Width = support dimension in the span direction (column / wall): over supports with reverse curvature the tendon runs flat " +
@@ -128,6 +140,11 @@ function modelToUi(d) {
   else u.friction = Object.assign({convention: "EC2", mu: 0.19, wobble: 0.0075}, fr);
   u.long_term = Object.assign({method: "lump_sum", loss: 100, phi: 2.0, eps_cs: 0.0004, rho1000: 2.5, relax_class: 2}, u.long_term || {});
   u.loads = Object.assign({superimposed_dead: 0, live: 0, load_unit: "kN/m2", psi2: 0.3, live_pattern: true}, u.loads || {});
+  u.strand = Object.assign({}, u.strand || {}, {bonded: !!(u.strand && u.strand.bonded)});
+  const rf = d.reinforcement || {};
+  const fy0 = rf.fy ?? defaultFy(u);
+  u.reinforcement = {fy: fy0, axis_bottom: rf.axis_bottom ?? 40, axis_top: rf.axis_top ?? 40, fyt: rf.fyt ?? fy0};
+  const per = (v, i) => (Array.isArray(v) ? +v[i] : +v) || 0;       // a list or one number for all
   const sp = d.spans || [];
   const sup = d.supports || {};
   const g = u.section.cgs_from;
@@ -139,17 +156,32 @@ function modelToUi(d) {
     return {length: s.length, cgs_low: low, low_at: s.low_at ?? 0.5,
             infl_left: s.infl_left ?? 0.1, infl_right: s.infl_right ?? 0.1, sec};
   });
+  u.spans.forEach((s, i) => { s.as_bottom = per(rf.bottom, i); s.links = per(rf.links, i); });
   u.sup = [];
   for (let i = 0; i <= sp.length; i++) {
     const left = i > 0;                               // take the value given by the span on the left, if any
     const s = left ? sp[i - 1] : sp[0];
     const given = (left ? s.cgs_right_from : s.cgs_left_from) || s.cgs_from || g;
-    u.sup.push({cgs: left ? s.cgs_right : s.cgs_left, from: given,
+    u.sup.push({cgs: left ? s.cgs_right : s.cgs_left, from: given, as_top: per(rf.top, i),
                 width: sup.width ? sup.width[i] : 0, rot: sup.rot_stiffness ? sup.rot_stiffness[i] : 0});
   }
   u.sup.forEach((s, i) => { if (s.from === autoRef(u, i)) s.from = ""; });   // "" = follow the default
   delete u.supports;
   return u;
+}
+
+const defaultFy = (u) => (u.project && u.project.code === "EC2-2004" ? 500 : 420);
+
+// Models stored by an earlier version have no reinforcement: give them the defaults.
+function ensureReinforcement(u) {
+  const r = u.reinforcement = u.reinforcement || {};
+  if (r.fy == null) r.fy = defaultFy(u);
+  if (r.axis_bottom == null) r.axis_bottom = 40;
+  if (r.axis_top == null) r.axis_top = 40;
+  if (r.fyt == null) r.fyt = r.fy;
+  u.strand.bonded = !!u.strand.bonded;
+  u.spans.forEach(s => { s.as_bottom = +s.as_bottom || 0; s.links = +s.links || 0; });
+  u.sup.forEach(s => { s.as_top = +s.as_top || 0; });
 }
 
 function uiToModel(u) {
@@ -164,8 +196,12 @@ function uiToModel(u) {
   const lt = u.long_term.method === "ec2"
     ? {method: "ec2", phi: u.long_term.phi, eps_cs: u.long_term.eps_cs, rho1000: u.long_term.rho1000, relax_class: +u.long_term.relax_class}
     : (u.long_term.method === "none" ? {method: "none"} : {method: "lump_sum", loss: u.long_term.loss});
+  ensureReinforcement(u);
+  const r = u.reinforcement;
   const m = {project: {...u.project}, section: sec, concrete: {...u.concrete}, strand: {...u.strand},
-             stressing: {...u.stressing, end_zone: +u.stressing.end_zone || 0}, friction: {...u.friction}, long_term: lt, loads: {...u.loads}};
+             stressing: {...u.stressing, end_zone: +u.stressing.end_zone || 0}, friction: {...u.friction}, long_term: lt, loads: {...u.loads},
+             reinforcement: {fy: +r.fy, axis_bottom: +r.axis_bottom, axis_top: +r.axis_top, bottom: u.spans.map(s => s.as_bottom),
+                             top: u.sup.map(s => s.as_top), fyt: +r.fyt, links: u.spans.map(s => s.links)}};
   if (!m.stressing.end_zone) delete m.stressing.end_zone;
   const sup = {};
   if (u.sup.some(s => +s.width > 0)) sup.width = u.sup.map(s => +s.width || 0);
@@ -391,9 +427,11 @@ function render() {
   const top = root.scrollTop;
   root.innerHTML = "";
   ensureSpanSections(ui);
+  ensureReinforcement(ui);
   for (const g of GROUPS) {
     const el = groupEl(g, open[g.title]);
     if (g.title === "Section" && ui.section.per_span) el.querySelector(".grpbody").appendChild(spanSectionsEl());
+    if (g.title === "Reinforcement") el.querySelector(".grpbody").appendChild(reinforcementEl());
     root.appendChild(el);
   }
   root.appendChild(supportsEl(open["Supports"]));
@@ -482,6 +520,24 @@ function spanSectionsEl() {
   });
   // a new depth can change where the support heights are measured from: redraw the tables when the edit is done
   box.addEventListener("change", ev => { if (ev.target.dataset.ssec !== undefined) render(); });
+  return box;
+}
+
+// Bars per span / support and links per span (Reinforcement group).
+function reinforcementEl() {
+  const box = document.createElement("div");
+  const cell = (kind, i, k, v) => `<td><input type="number" step="any" min="0" data-rf="${kind}" data-i="${i}" data-k="${k}" value="${v ?? 0}"/></td>`;
+  box.innerHTML = `<p class="grpnote">Bars and links by region. <span class="q" title="${esc(HELP_REINF)}">?</span></p>
+    <table class="edit"><thead><tr><th>Span</th><th>Bottom bars [mm²]</th><th>Links A<sub>v</sub>/s [mm²/m]</th></tr></thead><tbody>` +
+    ui.spans.map((s, i) => `<tr><td class="rowh">${i + 1}</td>${cell("span", i, "as_bottom", s.as_bottom)}${cell("span", i, "links", s.links)}</tr>`).join("") +
+    `</tbody></table><table class="edit"><thead><tr><th>Support</th><th>Top bars [mm²]</th></tr></thead><tbody>` +
+    ui.sup.map((s, i) => `<tr><td class="rowh">S${i + 1}</td>${cell("sup", i, "as_top", s.as_top)}</tr>`).join("") + `</tbody></table>`;
+  box.addEventListener("input", ev => {
+    const el = ev.target;
+    if (el.dataset.rf === undefined) return;
+    (el.dataset.rf === "span" ? ui.spans : ui.sup)[+el.dataset.i][el.dataset.k] = el.value === "" ? 0 : Math.max(0, +el.value);
+    changed(false);
+  });
   return box;
 }
 

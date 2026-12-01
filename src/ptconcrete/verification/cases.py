@@ -20,12 +20,14 @@ import numpy as np
 
 from ..analysis.beam import ContinuousBeam
 from ..analysis.run import analyse
+from .. import flexure
 from ..codes import aci318_19, ec2_2004
 from ..geometry import SpanProfile, build_profile
 from ..losses.anchor_set import apply_anchor_set
 from ..losses.elastic_shortening import sequential_factor
 from ..losses.friction import Friction, friction_stress
 from ..losses.relaxation import ec2_relaxation_ratio
+from ..materials import STRANDS
 from ..model import model_from_dict
 from ..section import RectangularSection, TSection
 from .core import CaseResult, Comparison, PlannedCase
@@ -631,12 +633,252 @@ def v19_section_per_span() -> CaseResult:
         "differ; both are checked. Tolerance of the moment comparison 0.5 % of the peak moment, as in V13.")
 
 
+def _one(res: dict, key: str) -> float:
+    return float(np.atleast_1d(res[key])[0])
+
+
+def v20_aci_flexure_unbonded() -> CaseResult:
+    """phi Mn of a slab section with unbonded tendons and bars, against a hand calculation."""
+    strand = STRANDS["A416-270-0.5"]                      # fpu 1860, fpy 1674
+    r = aci318_19.flexural_strength(0.25, 1.0, 1.0, 0.25, 35.0, 500.0, 0.210, 1100.0, strand, False, 400.0, 0.215,
+                                    420.0, 200000.0, 30.0)
+    return CaseResult(
+        "V20", "ACI 318-19 flexural strength: unbonded tendons and bars, rectangular section",
+        "Strength", "Hand calculation (ACI 318-19 Table 20.3.2.4.1, 22.2.2.4.1, Table 21.2.2)", "hand calculation",
+        "b = 1000 mm, h = 250 mm, f'c = 35 MPa (beta1 = 0.80). Aps = 500 mm2 at dp = 210 mm, fse = 1100 MPa, "
+        "ln/h = 30; As = 400 mm2 at d = 215 mm, fy = 420 MPa. Hand: rho_p = 500 / (1000 x 210) = 0.002381; "
+        "fps = 1100 + 70 + 35 / (100 x 0.002381) = 1317.0 MPa (< fse + 420, < fpy); T = 658.5 + 168.0 = 826.5 kN; "
+        "a = 826 500 / (0.85 x 35 x 1000) = 27.78 mm; c = 34.73 mm; eps_t = 0.003 (215 - 34.73) / 34.73 = 0.0156 "
+        "(tension controlled, phi = 0.90; the bars yield); Mn = 658.5 (0.210 - 0.01389) + 168.0 (0.215 - 0.01389) "
+        "= 162.92 kN*m.",
+        [Comparison("fps", 1317.0, _one(r, "sp"), "MPa", 0.05),
+         Comparison("Depth of the stress block a", 27.78, _one(r, "a") * 1000, "mm", 0.01),
+         Comparison("Neutral axis depth c", 34.73, _one(r, "c") * 1000, "mm", 0.01),
+         Comparison("Net tensile strain eps_t", 0.01557, _one(r, "eps_t"), "-", 2e-5),
+         Comparison("Mn", 162.92, _one(r, "M"), "kN*m", 0.02),
+         Comparison("phi Mn", 146.63, _one(r, "MRd"), "kN*m", 0.02)],
+        "The program finds the neutral axis by bisection on the equilibrium of forces with the bars at their own "
+        "strain; the hand calculation uses the closed form that follows when the bars yield.")
+
+
+def v21_aci_flexure_bonded_t() -> CaseResult:
+    """Bonded tendon in a T-section with the stress block below the flange and phi in the transition zone."""
+    strand = STRANDS["A416-270-0.5"]
+    r = aci318_19.flexural_strength(0.10, 1.2, 0.3, 0.70, 28.0, 2100.0, 0.600, 1100.0, strand, True, 0.0, 0.65,
+                                    420.0, 200000.0, 20.0)
+    return CaseResult(
+        "V21", "ACI 318-19 flexural strength: bonded tendons, T-section, transition zone",
+        "Strength", "Hand calculation (ACI 318-19 Eq. 20.3.2.3.1, 22.2.2.4.1, Table 21.2.2)", "hand calculation",
+        "T-section bf = 1200, hf = 100, bw = 300, h = 700 mm in sagging, f'c = 28 MPa (beta1 = 0.85). "
+        "Aps = 2100 mm2 at dp = 600 mm, fpy / fpu = 0.90 (gamma_p = 0.28), no bars. Hand: rho_p = 2100 / (1200 x 600) "
+        "= 0.002917; fps = 1860 [1 - 0.28 / 0.85 x 0.002917 x 1860 / 28] = 1741.3 MPa; T = 3656.7 kN; the flange "
+        "carries 0.85 x 28 x 1200 x 100 = 2856.0 kN, the web the remaining 800.7 kN over 800 700 / (0.85 x 28 x 300) "
+        "= 112.1 mm: a = 212.1 mm, c = 249.6 mm; eps_t = 0.003 (600 - 249.6) / 249.6 = 0.00421, between 0.002 and "
+        "0.005: phi = 0.65 + 0.25 (0.00421 - 0.002) / 0.003 = 0.834; Mn = 2856.0 x 0.550 + 800.7 x 0.4439 = "
+        "1926.3 kN*m.",
+        [Comparison("fps", 1741.29, _one(r, "sp"), "MPa", 0.05),
+         Comparison("Depth of the stress block a", 212.14, _one(r, "a") * 1000, "mm", 0.02),
+         Comparison("Net tensile strain eps_t", 0.004212, _one(r, "eps_t"), "-", 2e-6),
+         Comparison("phi", 0.8343, _one(r, "factor"), "-", 2e-4),
+         Comparison("Mn", 1926.26, _one(r, "M"), "kN*m", 0.1),
+         Comparison("phi Mn", 1607.15, _one(r, "MRd"), "kN*m", 0.1)],
+        "rho_p is formed with the width of the compression face (the flange), as in the usual hand calculation.")
+
+
+def v22_ec2_flexure() -> CaseResult:
+    """MRd of a rectangular section with a tendon and bars: bonded (strain compatibility) and unbonded."""
+    strand = STRANDS["Y1860S7-15.7"]                      # fp0.1k 1640, Ep 195000
+    args = (0.80, 0.4, 0.4, 0.80, 40.0, 1200.0, 0.700, 1100.0, strand)
+    rb = ec2_2004.flexural_strength(*args, True, 600.0, 0.750, 500.0, 200000.0)
+    ru = ec2_2004.flexural_strength(*args, False, 600.0, 0.750, 500.0, 200000.0)
+    return CaseResult(
+        "V22", "EN 1992-1-1 moment of resistance: bonded and unbonded tendon with bars",
+        "Strength", "Hand calculation (EN 1992-1-1 3.1.7(3), 3.3.6, 5.10.8(2), Table 2.1N)", "hand calculation",
+        "b = 400 mm, h = 800 mm, fck = 40 MPa (fcd = 26.67 MPa, lambda = 0.8, eta = 1.0). Ap = 1200 mm2 at 700 mm "
+        "with sigma_p,eff = 1100 MPa and fp0.1k = 1640 MPa (fpd = 1426.1 MPa); As = 600 mm2 at 750 mm, fyk = 500 MPa "
+        "(fyd = 434.8 MPa). Bonded: T = 1711.3 + 260.9 = 1972.2 kN, lambda x = 1 972 200 / (26.67 x 400) = 184.9 mm, "
+        "x = 231.1 mm; tendon strain 1100 / 195 000 + 0.0035 (700 - 231.1) / 231.1 = 0.01274 > fpd / Ep = 0.00731 "
+        "and bar strain 0.00786 > 0.00217, so both are at their design strength; MRd = 1711.3 (0.700 - 0.0924) + "
+        "260.9 (0.750 - 0.0924) = 1211.2 kN*m. Unbonded: sigma_p = 1100 + 100 = 1200 MPa, T = 1700.9 kN, "
+        "x = 199.3 mm, MRd = 1068.0 kN*m.",
+        [Comparison("Bonded: stress in the tendon", 1426.09, _one(rb, "sp"), "MPa", 0.01),
+         Comparison("Bonded: neutral axis depth x", 231.11, _one(rb, "c") * 1000, "mm", 0.02),
+         Comparison("Bonded: MRd", 1211.25, _one(rb, "MRd"), "kN*m", 0.05),
+         Comparison("Unbonded: stress in the tendon", 1200.0, _one(ru, "sp"), "MPa", 0.01),
+         Comparison("Unbonded: neutral axis depth x", 199.32, _one(ru, "c") * 1000, "mm", 0.02),
+         Comparison("Unbonded: MRd", 1068.04, _one(ru, "MRd"), "kN*m", 0.05)],
+        "The decompression strain of the concrete at the tendon level is neglected in the bonded case (safe side); "
+        "it does not matter here because the tendon is on the horizontal branch of the design diagram.")
+
+
+def v23_shear_and_minimum_values() -> CaseResult:
+    """One-way shear strength of both codes and the minimum reinforcement values, against hand numbers."""
+    a = aci318_19.shear_strength(35.0, 0.4, 0.6, 0.45, 0.45, 1000.0, 1100.0, STRANDS["A416-270-0.5"], 0.0, 420.0,
+                                 300.0, 450.0, 500.0, 420.0)
+    e = ec2_2004.shear_strength(40.0, 0.4, 0.6, 0.54, 0.54, 1000.0, 1100.0, STRANDS["Y1860S7-15.7"], 0.0, 500.0,
+                                500.0, 0.0, 800.0, 500.0, sigma_cp=3.0, Asl=1500.0)
+    t = TSection(bf=1200, hf=100, bw=300, h=700)
+    return CaseResult(
+        "V23", "One-way shear strength and minimum reinforcement values (ACI 318-19 and EN 1992-1-1)",
+        "Strength", "Hand calculation (ACI 318-19 Table 22.5.6.2, 22.5.8.5.3, Table 9.6.3.4, 9.6.2.3; "
+        "EN 1992-1-1 6.2.2, 6.2.3, Eq. 9.1N, Eq. 9.5N)", "hand calculation",
+        "ACI: f'c = 35 MPa, bw = 400 mm, h = 600 mm, dp = 450 mm (d = 0.8 h = 480 mm governs), Vu = 300 kN with "
+        "Mu = 450 kN*m: Vu dp / Mu = 0.30, vc = 0.05 sqrt(35) + 4.8 x 0.30 = 1.736 MPa (below 0.42 sqrt(f'c) = 2.485 "
+        "and above 0.17 sqrt(f'c) = 1.006), Vc = 1.736 x 400 x 480 = 333.3 kN; links 500 mm2/m, fyt = 420 MPa: "
+        "Vs = 500 x 420 x 0.48 = 100.8 kN; phi Vn = 0.75 x 434.1 = 325.6 kN. Av,min/s = min(max(0.062 sqrt(35), 0.35) "
+        "x 400 / 420, 1000 x 1860 / (80 x 420 x 480) x sqrt(480 / 400)) = min(349.3, 126.3) mm2/m. "
+        "EC2: fck = 40 MPa, bw = 400 mm, d = 540 mm, Asl = 1500 mm2, sigma_cp = 3 MPa: k = 1 + sqrt(200 / 540) = "
+        "1.609, rho_l = 0.00694, v = 0.12 x 1.609 x (100 x 0.00694 x 40)^(1/3) = 0.585 MPa (vmin = 0.452), "
+        "VRd,c = (0.585 + 0.15 x 3) x 400 x 540 = 223.5 kN. VEd = 500 kN needs links: z = 486 mm, nu1 = 0.504, "
+        "alpha_cw = 1 + 3 / 26.67 = 1.1125, alpha_cw bw z nu1 fcd = 2906.7 kN, so cot(theta) = 2.5 is allowed: "
+        "VRd,max = 2906.7 / 2.9 = 1002.3 kN, VRd,s = 0.8 x 486 x 434.8 x 2.5 = 422.6 kN. "
+        "Tension zone of a T-section 1200 / 100 / 300 / 700 mm (centroid 440 mm above the soffit): bottom "
+        "300 x 440 = 132 000 mm2, top 1200 x 100 + 300 x 160 = 168 000 mm2.",
+        [Comparison("ACI Vc (Table 22.5.6.2)", 333.27, float(a["Vc"]), "kN", 0.01),
+         Comparison("ACI Vs", 100.8, float(a["Vs"]), "kN", 0.001),
+         Comparison("ACI phi Vn", 325.56, float(a["VRd"]), "kN", 0.01),
+         Comparison("ACI minimum links Av,min/s", 126.33, float(a["links_min"]), "mm2/m", 0.01),
+         Comparison("EC2 VRd,c", 223.47, float(e["Vc"]), "kN", 0.01),
+         Comparison("EC2 cot(theta)", 2.5, float(e["cot"]), "-", 1e-9),
+         Comparison("EC2 VRd,max", 1002.30, float(e["Vmax"]), "kN", 0.01),
+         Comparison("EC2 VRd,s = VRd", 422.61, float(e["VRd"]), "kN", 0.01),
+         Comparison("EC2 minimum links (Eq. 9.5N)", 404.77, float(e["links_min"]), "mm2/m", 0.01),
+         Comparison("EC2 As,min ratio (Eq. 9.1N), fck 40, fyk 500", 0.0018246,
+                    ec2_2004.minimum_reinforcement_values(40.0, 0.30 * 40.0 ** (2.0 / 3.0), 500.0)["as_min_ratio"].value,
+                    "-", 1e-7),
+         Comparison("Act of the T-section, tension at the bottom", 132000.0,
+                    flexure.tension_zone_area(t, bottom=True) * 1e6, "mm2", 1e-3),
+         Comparison("Act of the T-section, tension at the top", 168000.0,
+                    flexure.tension_zone_area(t, bottom=False) * 1e6, "mm2", 1e-3)],
+        "The EC2 resistance with links is the smaller of VRd,s and VRd,max for the flattest admissible strut.")
+
+
+def v24_simple_span_strength() -> CaseResult:
+    """Factored actions, strength and cracking moment of a simple span through the full analysis."""
+    model = model_from_dict({
+        "project": {"title": "simple span", "code": "ACI318-19", "member": "beam", "elements_per_span": 200},
+        "section": {"type": "rectangle", "b": 500, "h": 800},
+        "concrete": {"fc": 40, "fci": 30, "density": 25.0},
+        "strand": {"name": "resultant tendon", "area": 1250.0, "fpk": 1860, "fp01k": 1674, "Ep": 195000, "count": 1,
+                   "bonded": True},
+        "stressing": {"end": "left", "sigma_jack": 1200.0, "anchor_set": 0.0, "groups": 1},
+        "friction": {"convention": "EC2", "mu": 0.0, "wobble": 0.0},
+        "long_term": {"method": "none"},
+        "loads": {"superimposed_dead": 20.0, "live": 0.0, "load_unit": "kN/m"},
+        "spans": [{"length": 12.0, "cgs_left": 400, "cgs_low": 100, "cgs_right": 400, "infl_left": 0.0,
+                   "infl_right": 0.0}]})
+    r = analyse(model)
+    mid = int(np.argmin(np.abs(r.xs - 6.0)))
+    flex = r.strength["flexure"][0]
+    crack = next(c for c in r.checks if c.name.startswith("Strength above cracking"))
+    return CaseResult(
+        "V24", "Simple span with a bonded tendon: factored actions, strength and cracking moment (ACI 318-19)",
+        "Strength", "Hand calculation (statics; ACI 318-19 Eq. 5.3.1a, 20.3.2.3.1, 19.2.3.1, 9.6.2.1)",
+        "hand calculation",
+        "12 m simple span, 500 x 800 mm, f'c = 40 MPa (beta1 = 0.7643, fr = 0.62 sqrt(40) = 3.921 MPa). One bonded "
+        "tendon of 1250 mm2 with a constant stress of 1200 MPa (P = 1500 kN; friction, anchor set and losses zero), "
+        "parabola from mid-depth at the ends to 100 mm above the soffit at midspan (e = 300 mm, dp = 700 mm). "
+        "Self weight 10 kN/m and superimposed dead load 20 kN/m, no live load, so 1.4 D governs: "
+        "Mu = 1.4 x 30 x 12^2 / 8 = 756 kN*m and Vu = 1.4 x 30 x 6 = 252 kN at the support. "
+        "Strength at midspan: rho_p = 1250 / (500 x 700) = 0.003571, fps = 1860 [1 - 0.28 / 0.7643 x 0.003571 x "
+        "1860 / 40] = 1746.8 MPa, T = 2183.5 kN, a = 128.4 mm, c = 168.1 mm (tension controlled), "
+        "Mn = 2183.5 (0.700 - 0.0642) = 1388.2 kN*m, phi Mn = 1249.4 kN*m. Cracking: Mcr = Zb (fr + P/A) + P e = "
+        "0.05333 x (3.921 + 3.750) x 1000 + 1500 x 0.300 = 859.1 kN*m; 1.2 Mcr = 1031.0 kN*m.",
+        [Comparison("Factored moment at midspan (1.4 D)", 756.0, float(r.Mu_max[mid]), "kN*m", 0.01),
+         Comparison("Factored shear at the left support (1.4 D)", 252.0, float(r.Vu_max[0]), "kN", 0.01),
+         Comparison("Governing station", 6.0, flex["x"], "m", 1e-9),
+         Comparison("fps at midspan", 1746.84, flex["sp"], "MPa", 0.05),
+         Comparison("Neutral axis depth c", 168.06, flex["c"], "mm", 0.02),
+         Comparison("phi Mn at midspan", 1249.42, flex["MRd"], "kN*m", 0.1),
+         Comparison("1.2 Mcr at midspan", 1030.96, crack.limit, "kN*m", 0.05),
+         Comparison("Secondary moment of the simple span", 0.0, float(np.max(np.abs(r.M2_eff))), "kN*m", 1e-3)],
+        "The shear is obtained from the end moments of the elements, V = dM/dx; the comparison at the support "
+        "checks that route against statics.")
+
+
+def v25_required_reinforcement() -> CaseResult:
+    """Bar area for a moment and links for a shear, against closed-form hand numbers and a re-analysis."""
+    us, eu = STRANDS["A416-270-0.5"], STRANDS["Y1860S7-15.7"]
+    cap = np.array([1.0e4])
+    aci_bars = flexure.bars_for(
+        lambda As, k: aci318_19.flexural_strength(0.25, 1.0, 1.0, 0.25, 35.0, 500.0, 0.210, 1100.0, us, False, As,
+                                                  0.215, 420.0, 200000.0, 30.0)["MRd"], np.array([180.0]), cap)
+    ec2_bars = flexure.bars_for(
+        lambda As, k: ec2_2004.flexural_strength(0.80, 0.4, 0.4, 0.80, 40.0, 1200.0, 0.700, 1100.0, eu, True, As,
+                                                 0.750, 500.0, 200000.0)["MRd"], np.array([1400.0]), cap)
+    a = aci318_19.shear_strength(35.0, 0.4, 0.6, 0.45, 0.45, 1000.0, 1100.0, us, 0.0, 420.0,
+                                 np.array([450.0, 200.0, 900.0]), np.array([675.0, 300.0, 1350.0]), 0.0, 420.0)
+    e = ec2_2004.shear_strength(40.0, 0.4, 0.6, 0.54, 0.54, 1000.0, 1100.0, eu, 0.0, 500.0,
+                                np.array([500.0, 1200.0, 200.0, 1500.0]), 0.0, 0.0, 500.0, sigma_cp=3.0, Asl=1500.0)
+
+    def beam(bottom, links):
+        return analyse(model_from_dict({
+            "project": {"title": "simple span", "code": "ACI318-19", "member": "beam", "elements_per_span": 200},
+            "section": {"type": "rectangle", "b": 500, "h": 800},
+            "concrete": {"fc": 40, "fci": 30, "density": 25.0},
+            "strand": {"name": "resultant tendon", "area": 1250.0, "fpk": 1860, "fp01k": 1674, "Ep": 195000,
+                       "count": 1, "bonded": True},
+            "stressing": {"end": "left", "sigma_jack": 1200.0, "anchor_set": 0.0, "groups": 1},
+            "friction": {"convention": "EC2", "mu": 0.0, "wobble": 0.0},
+            "long_term": {"method": "none"},
+            "loads": {"superimposed_dead": 50.0, "live": 0.0, "load_unit": "kN/m"},
+            "reinforcement": {"fy": 420, "axis_bottom": 60, "bottom": [bottom], "top": [0, 0], "fyt": 420,
+                              "links": [links]},
+            "spans": [{"length": 12.0, "cgs_left": 400, "cgs_low": 100, "cgs_right": 400, "infl_left": 0.0,
+                       "infl_right": 0.0}]}))
+    bars = beam(0.0, 0.0).strength["reinforcement"][0]["strength"]
+    links = beam(bars, 0.0).strength["shear"][0]["links_req"]         # the bars change d, so the links come second
+    ratio = {c.name.split(",")[0]: c.demand / c.limit for c in beam(bars, links).checks
+             if c.name.startswith(("Flexural strength, sagging", "One-way shear"))}
+    return CaseResult(
+        "V25", "Required reinforcement: bars for a moment and links for a shear (ACI 318-19 and EN 1992-1-1)",
+        "Strength", "Hand calculation (closed form of the sections of V20, V22 and V23); re-analysis with the "
+        "required reinforcement", "hand calculation",
+        "Bars, ACI (section of V20, unbonded so fps = 1317.0 MPa does not depend on the bars): Mu = 180 kN*m, "
+        "phi = 0.90, Mn = 200 kN*m. With T = 658.5 kN + As fy and a = T / (0.85 x 35 x 1000) the moment equation "
+        "658.5 (210 - a/2) + As fy (215 - a/2) = 200 000 kN*mm is a quadratic in T: T = 1028.2 kN, "
+        "As = 369.7 kN / 420 MPa = 880.2 mm2 (a = 34.6 mm, c = 43.2 mm, eps_t = 0.0119: tension controlled, the "
+        "bars yield). Bars, EC2 (section of V22, bonded): MEd = 1400 kN*m, tendon at fpd (1711.3 kN), "
+        "lambda x = T / (26.67 x 400): T = 2316.0 kN, As = 604.7 kN / 434.8 MPa = 1390.8 mm2 (x = 271.4 mm, tendon "
+        "strain 0.0112 > 0.0073 and bar strain 0.0062 > 0.0022, as assumed). "
+        "Links, ACI (data of V23, Vc = 333.27 kN, d = 480 mm, fyt = 420 MPa): Vu = 450 kN needs Vs = 450 / 0.75 - "
+        "333.27 = 266.73 kN, Av/s = 266 730 / (420 x 0.48) = 1323.0 mm2/m; Vu = 200 kN needs none "
+        "(phi Vc = 250 kN); Vu = 900 kN would need Vs = 866.7 kN, above 0.66 sqrt(f'c) bw d = 749.7 kN: the section "
+        "is too small. Links, EC2 (data of V23, z = 486 mm, fywd = 434.8 MPa, alpha_cw bw z nu1 fcd = 2906.7 kN): "
+        "VEd = 500 kN with cot(theta) = 2.5: Asw/s = 500 000 / (0.486 x 434.8 x 2.5) = 946.5 mm2/m; VEd = 1200 kN: "
+        "cot + tan = 2906.7 / 1200 = 2.4222, cot = 1.8943, Asw/s = 2997.9 mm2/m; VEd = 200 kN < VRd,c: none; "
+        "VEd = 1500 kN > VRd,max(cot = 1) = 1453.3 kN: too small. "
+        "Re-analysis: the simple span of V24 with 50 kN/m superimposed dead load and no bars or links is "
+        "analysed, the required bottom bars are read from the result and put into the model, then the "
+        "required links likewise (in that order, because the bars change the effective depth for shear); the "
+        "governing ratios Mu / phi Mn and Vu / phi Vn must then be 1.",
+        [Comparison("ACI: bars for Mu = 180 kN*m", 880.20, float(aci_bars[0]), "mm2", 0.02),
+         Comparison("EC2: bars for MEd = 1400 kN*m", 1390.78, float(ec2_bars[0]), "mm2", 0.02),
+         Comparison("ACI: links for Vu = 450 kN", 1323.04, float(a["links_req"][0]), "mm2/m", 0.02),
+         Comparison("ACI: links for Vu = 200 kN", 0.0, float(a["links_req"][1]), "mm2/m", 1e-9),
+         Comparison("ACI: Vu = 900 kN is beyond the limit on Vs (1 = yes)", 1.0,
+                    float(np.isnan(a["links_req"][2])), "-", 1e-9),
+         Comparison("ACI: links at the limit on Vs", 3718.68, float(a["links_max"]), "mm2/m", 0.02),
+         Comparison("EC2: links for VEd = 500 kN", 946.50, float(e["links_req"][0]), "mm2/m", 0.02),
+         Comparison("EC2: cot(theta) for VEd = 1200 kN", 1.8943, float(e["cot"][1]), "-", 1e-4),
+         Comparison("EC2: links for VEd = 1200 kN", 2997.89, float(e["links_req"][1]), "mm2/m", 0.02),
+         Comparison("EC2: links for VEd = 200 kN", 0.0, float(e["links_req"][2]), "mm2/m", 1e-9),
+         Comparison("EC2: VEd = 1500 kN is beyond VRd,max (1 = yes)", 1.0,
+                    float(np.isnan(e["links_req"][3])), "-", 1e-9),
+         Comparison("Re-analysis: Mu / phi Mn with the required bars", 1.0, ratio["Flexural strength"], "-", 1e-6),
+         Comparison("Re-analysis: Vu / phi Vn with the required links", 1.0, ratio["One-way shear"], "-", 1e-6)],
+        "The bar area is found by bisection on the strength function that V20-V22 verify; the links follow in "
+        "closed form from the shear strength that V23 verifies.")
+
+
 CASES = [v01_ec2_friction_anchor_set, v02_aci_friction_anchor_set_us, v03_elongation,
          v04_wobble_convention, v05_aci_fps_unbonded, v06_ec2_relaxation, v07_sequential_factor,
          v08_stressing_limits, v09_simple_span_balancing, v10_two_span_straight,
          v11_two_span_parabolic, v12_anchor_set_closed_form, v13_equivalent_load_cross_check,
          v14_flat_top_geometry, v15_flat_top_equilibrium, v16_adapt_balanced_loading, v17_step_in_section,
-         v18_adapt_t_beam, v19_section_per_span]
+         v18_adapt_t_beam, v19_section_per_span, v20_aci_flexure_unbonded, v21_aci_flexure_bonded_t,
+         v22_ec2_flexure, v23_shear_and_minimum_values, v24_simple_span_strength,
+         v25_required_reinforcement]
 
 PLANNED = [
     PlannedCase("P01", "CSI SAFE PT-SL-001 one-way PT slab (ACI 318 and EC2 editions)",
@@ -657,6 +899,10 @@ PLANNED = [
                 "The T-beam example is covered by V18 and balanced loading by V16. The slab examples need "
                 "cantilevers, a tendon force per span (added tendons) and a section that changes within a "
                 "span (drop panels), which ptconcrete does not model yet."),
+    PlannedCase("P08", "Published strength examples (flexure with bonded and unbonded tendons, one-way shear)",
+                "PTI Post-Tensioning Manual / PCA Notes on ACI 318 / Concrete Centre worked examples to Eurocode 2",
+                "V20-V24 are hand calculations made for this program; an example printed in a published source "
+                "has still to be added."),
     PlannedCase("P05", "Cross-check of complete models against ADAPT-Builder / RAM Concept / SAFE",
                 "User's licensed installations", "Requires access to the user's computer (Remote Control)."),
     PlannedCase("P06", "EC2 Eq. 5.46 against SOFiSTiK DCE-EN22 / DCE-EN23",

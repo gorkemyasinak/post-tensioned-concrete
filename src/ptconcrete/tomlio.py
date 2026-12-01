@@ -6,7 +6,7 @@ import json
 import tomllib
 
 SECTION_ORDER = ["project", "section", "concrete", "strand", "stressing", "friction",
-                 "long_term", "loads", "supports"]
+                 "long_term", "loads", "reinforcement", "supports"]
 
 
 def _value(v) -> str:

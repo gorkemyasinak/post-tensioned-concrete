@@ -17,7 +17,7 @@ from .. import __version__
 from ..analysis.run import Results
 from ..section import TSection, make_layout
 from ..verification import PLANNED, to_markdown
-from .svg import fmt, line_chart, step_segments
+from .svg import fmt, line_chart, rebar_chart, step_segments
 
 E = html.escape
 
@@ -256,6 +256,8 @@ def build_report(r: Results, verification_results) -> str:
     sec_txt = (sec_text(lay.sections[0]) if lay.prismatic else
                f"different per span, {'tops' if lay.align == 'top' else 'soffits'} flush - see the table below")
     fr = m.friction
+    rf = m.reinforcement
+    aci = m.code == "ACI318-19"
     input_rows = [
         ["Design code", E(m.code)], ["Member type", E(m.member)], ["Section", sec_txt],
         ["A, I, y<sub>b</sub>", f"{r.props.A:.4f} m², {r.props.I:.5f} m⁴, {r.props.yb * 1000:.0f} mm"
@@ -264,7 +266,13 @@ def build_report(r: Results, verification_results) -> str:
                      f"E<sub>c</sub> = {m.concrete.modulus(m.code):.0f} MPa, E<sub>ci</sub> = "
                      f"{m.concrete.modulus(m.code, True):.0f} MPa"],
         ["Strand", f"{E(m.strand.name)} × {m.strand_count} = {m.Aps:.0f} mm², f<sub>pk</sub> = {m.strand.fpk:.0f}, "
-                   f"f<sub>p0.1k</sub> = {m.strand.fp01k:.0f}, E<sub>p</sub> = {m.strand.Ep:.0f} MPa"],
+                   f"f<sub>p0.1k</sub> = {m.strand.fp01k:.0f}, E<sub>p</sub> = {m.strand.Ep:.0f} MPa, "
+                   f"{'bonded' if m.bonded else 'unbonded'}"],
+        ["Reinforcement", f"f<sub>y</sub> = {rf.fy:.0f} MPa; bottom bars per span: "
+                          f"{', '.join(f'{v:.0f}' for v in rf.bottom)} mm² ({rf.axis_bottom:.0f} mm from the soffit); "
+                          f"top bars per support: {', '.join(f'{v:.0f}' for v in rf.top)} mm² "
+                          f"({rf.axis_top:.0f} mm from the top); links per span: "
+                          f"{', '.join(f'{v:.0f}' for v in rf.links)} mm²/m, f<sub>yt</sub> = {rf.fyt:.0f} MPa"],
         ["Stressing", f"{E(m.stressing_end)} end(s), set = {m.anchor_set:.1f} mm"],
         ["Support widths", ", ".join(f"S{i + 1}: {w:.0f}" for i, w in enumerate(r.profile.support_widths))
          + " mm (flat top over supports with reverse curvature)" if any(r.profile.support_widths) else "not given (high points at support centrelines)"],
@@ -369,7 +377,8 @@ def build_report(r: Results, verification_results) -> str:
         mrows.append([f"{xv:.2f}", E(_pt_label(r, xv))] + [f"{v:.1f}" for v in g])
     mom = ("<h3>Prestress moments (effective)</h3>" + mpt
            + "<h3>Service moments from external loads</h3>" + mext
-           + "<h3>Ultimate demand (capacity check not yet implemented)</h3>" + muls
+           + "<h3>Factored moments (ultimate limit state) - compared with the strength in the Strength tab</h3>"
+           + muls
            + "<h3>Values at key points</h3>"
            + _table(["x [m]", "Point", "M1", "M2", "Dead", "LL max", "LL min", "Mu max", "Mu min"], mrows)
            + "<p class='cap'>At interior supports the moment is reported as the average of the two sides "
@@ -400,13 +409,154 @@ def build_report(r: Results, verification_results) -> str:
                "envelope. Sustained: P effective + SW + SDL + ψ<sub>2</sub>·live. Gross uncracked section.</p>"
                + st_html)
 
+    # strength (ultimate limit state)
+    u = r.strength
+    sy = u["symbols"]
+
+    def num(v, nd=0):
+        return "-" if v is None or v != v else f"{v:.{nd}f}"
+    cap_chart = line_chart("c-cap", [
+        {"name": "factored moment, max", "x": r.xs, "y": r.Mu_max, "slot": 1},
+        {"name": "factored moment, min", "x": r.xs, "y": r.Mu_min, "slot": 2},
+        {"name": f"strength {sy['M']}, sagging", "x": r.xs, "y": u["MRd_pos"], "slot": 3, "dash": True},
+        {"name": f"strength {sy['M']}, hogging", "x": r.xs, "y": -u["MRd_neg"], "slot": 4, "dash": True},
+    ], "x [m]", "Moment [kN·m], sagging +", "kN·m", xmin=0, xmax=L, vlines=vl)
+    frow = [[E(f["region"]), E(f["kind"]), f"{f['x']:.2f}", num(f["Mu"]), num(f["MRd"]), f"{f['Mu'] / f['MRd']:.2f}",
+             num(f["dp"]), num(f["ds"]), num(f["As"]), num(f["c"]), num(f["a"]), num(f["sp"]), num(f["fs"]),
+             (num(f["factor"], 2) if f["factor"] is not None else "-"), f"{f['eps_t'] * 1000:.1f}", num(f["As_req"])]
+            for f in u["flexure"]]
+    mrow = [[E(q["region"]), E(q["kind"]), E(q["rule"]), num(q["provided"]), num(q["required"]), E(q["unit"]),
+             _badge(q["provided"] >= q["required"] - 1e-9), E(q["note"])] for q in u["minimum"]]
+    v_chart = line_chart("c-shear", [
+        {"name": "factored shear |V|", "x": r.xs, "y": u["V"], "slot": 1},
+        {"name": f"strength {sy['V']}", "x": r.xs, "y": u["VRd"], "slot": 3, "dash": True},
+        {"name": "concrete contribution" + (" φVc" if aci else " VRd,c"), "x": r.xs,
+         "y": (0.75 if aci else 1.0) * u["Vc"], "slot": 4, "dash": True},
+    ], "x [m]", "Shear [kN]", "kN", xmin=0, xmax=L, vlines=vl)
+    srow = [[q["span"], f"{q['x']:.2f}", num(q["V"]), num(q["VRd"]), f"{q['V'] / q['VRd']:.2f}" if q["VRd"] else "-",
+             num(q["d"]), num(q["links"]), num(q["links_req"]), num(q["links_min"]), num(q["links_total"]),
+             _badge(q["links"] >= q["links_total"] * (1 - 1e-9) - 1e-9), E(q["note"])] for q in u["shear"]]
+
+    def drawn(v, cap):                                        # NaN (not attainable) is drawn at its limit
+        return np.where(np.isnan(v), cap, v)
+    bar_chart = line_chart("c-bars", [
+        {"name": "top bars: for strength", "x": r.xs, "y": drawn(u["As_req_top"], u["As_cap"]), "slot": 1},
+        {"name": "top bars: minimum", "x": r.xs, "y": u["As_min_top"], "slot": 1, "dash": True},
+        {"name": "top bars: provided", "x": r.xs, "y": u["As_top"], "slot": 3},
+        {"name": "bottom bars: for strength", "x": r.xs, "y": -drawn(u["As_req_bot"], u["As_cap"]), "slot": 2},
+        {"name": "bottom bars: minimum", "x": r.xs, "y": -u["As_min_bot"], "slot": 2, "dash": True},
+        {"name": "bottom bars: provided", "x": r.xs, "y": -u["As_bot"], "slot": 4},
+    ], "x [m]", "Bar area [mm²]: top ↑ bottom ↓", "mm²", xmin=0, xmax=L, vlines=vl,
+        magnitude=True)
+    crack_col = u["crack_rule"] and any(q["crack"] is not None for q in u["reinforcement"])
+
+    def minimum_cell(q):
+        if q["minimum"] is None:
+            return "-"
+        return num(q["minimum"]) + (f" <span class='cap'>({E(q['min_text'])})</span>" if q["min_text"] else "")
+    brow = [[E(q["region"]), E(q["face"]), num(q["strength"]), "-" if q["x"] is None else f"{q['x']:.2f}"]
+            + ([num(q["crack"])] if crack_col else [])
+            + [minimum_cell(q), f"<b>{num(q['required'])}</b>", E(q["governs"]), num(q["rho"], 2), num(q["provided"]),
+               num(q["rho_provided"], 2), _badge(q["ok"])]
+            for q in u["reinforcement"]]
+
+    def bar_label(q):
+        if q["required"] != q["required"]:
+            return "section too small"
+        why = {"minimum": "min. " + q["min_text"], "strength": "strength",
+               "cracking rule": f"{u['crack_factor']:g} Mcr"}[q["governs"]]
+        return f"{q['required']:.0f} mm² · {why}"
+    cap_at = {"bottom": u["As_cap"], "top": u["As_cap"]}
+    blabels = [{"x": q["x_req"], "text": bar_label(q),
+                "y": (1 if q["face"] == "top" else -1)
+                * (q["required"] if q["required"] == q["required"]
+                   else float(np.interp(q["x_req"], r.xs, cap_at[q["face"]])))}
+               for q in u["reinforcement"] if q["required"] != q["required"] or q["required"] > 0]
+    res_chart = rebar_chart("c-rebar", r.xs, [
+        {"name": "top bars", "sign": 1, "required": drawn(u["As_res_top"], u["As_cap"]), "provided": u["As_top"],
+         "governs": u["governs_top"]},
+        {"name": "bottom bars", "sign": -1, "required": drawn(u["As_res_bot"], u["As_cap"]),
+         "provided": u["As_bot"], "governs": u["governs_bot"]},
+    ], blabels, u["supports"], "x [m]", "Bar area [mm²]: top ↑ bottom ↓", "mm²", 0, L, vl)
+    link_chart = line_chart("c-links", [
+        {"name": "links for strength", "x": r.xs, "y": drawn(u["links_req"], u["links_max"]), "slot": 1},
+        {"name": "minimum links", "x": r.xs, "y": u["links_min"], "slot": 1, "dash": True},
+        {"name": "links provided", "x": r.xs, "y": u["links"], "slot": 3},
+    ], "x [m]", "Links [mm²/m]", "mm²/m", xmin=0, xmax=L, vlines=vl)
+    strength = (
+        "<p class='cap'>Ultimate limit state with the factored moments and shears (secondary effects of prestress "
+        "included). The strength is computed at every station; the tables give the governing station of each "
+        "region. Bottom bars act in their span, top bars around their support.</p>"
+        "<h3>Flexural strength</h3>" + cap_chart
+        + _table(["Region", "Moment", "x [m]", "M<sub>u</sub> [kN·m]", f"{E(sy['M'])} [kN·m]", "ratio",
+                  "d<sub>p</sub> [mm]", "d bars [mm]", "A<sub>s</sub> [mm²]", "c [mm]", "block [mm]",
+                  f"{E(sy['sp'])} [MPa]", "bar stress [MPa]", "φ", "ε<sub>t</sub> [‰]",
+                  "A<sub>s</sub> for strength [mm²]"], frow)
+        + "<p class='cap'>d<sub>p</sub>, d: depths of the tendon and of the bars below the compression face. "
+          "c: neutral axis depth; block: depth of the rectangular stress block. A<sub>s</sub> for strength: bar "
+          "area with which the strength equals the factored moment at that station (0 = the tendons are "
+          "enough); the minimum reinforcement below may ask for more.</p>"
+        + "<h3>Minimum reinforcement</h3>"
+        + (_table(["Region", "Moment", "Rule", "Provided", "Required", "Unit", "", "Note"], mrow) if mrow else
+           "<p>No minimum reinforcement rule applies to this model.</p>")
+        + f"<p class='cap'>Cracking moment with {'f<sub>r</sub>' if aci else 'f<sub>ctm</sub>'} = "
+          f"{u['fct']:.2f} MPa: M<sub>cr</sub> = Z (f + P/A) ± P e, the moment (including the secondary moment) "
+          "at which the extreme fibre reaches that tensile stress.</p>"
+        + "<h3>Required longitudinal reinforcement</h3>" + res_chart
+        + "<p class='cap'>Resultant reinforcement on the member (the thick line, with its supports): at every "
+          "station the largest of the area for strength"
+          + (f", the area for {u['crack_factor']:g} M<sub>cr</sub>" if crack_col else "")
+          + " and the minimum reinforcement. The colour of the line says which of them governs there; the label at the critical section "
+          "of each span and support gives the required area and what governs it, for the minimum reinforcement "
+          "with its ratio. The dashed line is the reinforcement provided.</p>"
+        + "<h3>Required longitudinal reinforcement: components</h3>" + bar_chart
+        + _table(["Region", "Face", "For strength [mm²]", "at x [m]"]
+                 + ([f"For {u['crack_factor']:g} M<sub>cr</sub> [mm²]"] if crack_col else [])
+                 + ["Minimum [mm²] (ratio)", "Required [mm²]", "Governs", "ρ required [%]", "Provided [mm²]",
+                    "ρ provided [%]", ""], brow)
+        + f"<p class='cap'>For strength: the bar area with which {E(sy['M'])} equals the factored moment, computed "
+          "at every station (the curve); the table gives the largest value of each region and where it occurs - "
+          "one critical section per span for the bottom bars and one per support for the top bars. "
+          + (f"For {u['crack_factor']:g} M<sub>cr</sub>: the area with which the strength reaches that moment at "
+             "the governing station of the region. " if crack_col else "")
+          + "Minimum: the area of the minimum reinforcement rule and, in brackets, the ratio it comes from "
+          "(A<sub>ct</sub>: tension zone of the gross section; A<sub>cf</sub>: gross section of the slab strip; "
+          "b<sub>t</sub>·d: mean width of the tension zone times the effective depth). "
+          "Required is the largest of these, Governs names it; it is an area at the bar "
+          "centroid given in the input, without curtailment, anchorage or bar spacing. "
+          "ρ = A<sub>s</sub> / (b<sub>w</sub>·d) with the web width (slab: strip width) and the depth of the bars. "
+          "'-': no bar area up to 4 % of the section is enough (drawn at that limit).</p>"
+        + "<h3>One-way shear</h3>" + v_chart
+        + _table(["Span", "x [m]", "V<sub>u</sub> [kN]", f"{E(sy['V'])} [kN]", "ratio", "d [mm]",
+                  "links [mm²/m]", "links for strength [mm²/m]", "minimum links [mm²/m]",
+                  "links required [mm²/m]", "", "Note"], srow)
+        + "<p class='cap'>The check excludes the support zones (the strength curve is drawn everywhere). "
+          "x, V<sub>u</sub> and the strength belong to the governing station of the span; the three link columns "
+          "are the largest values along the span outside the support zones. "
+          "<b>Punching shear is not checked</b>: the model is a strip and has no column geometry.</p>"
+        + "<h3>Required shear reinforcement</h3>" + link_chart
+        + "<p class='cap'>Links for strength: "
+          + ("A<sub>v</sub>/s = (V<sub>u</sub>/φ − V<sub>c</sub>) / (f<sub>yt</sub> d), zero where φV<sub>c</sub> is "
+             "enough. " if aci else
+             "A<sub>sw</sub>/s = V<sub>Ed</sub> / (z f<sub>ywd</sub> cot θ) with the flattest strut that does not "
+             "crush, zero where V<sub>Rd,c</sub> is enough. ")
+          + "Inside a support zone the value of the critical section is kept. "
+          + ("Minimum links are drawn where the code asks for them in beams"
+             + (" (V<sub>u</sub> &gt; 0.5 φV<sub>c</sub>)." if aci else " (everywhere).")
+             if m.member == "beam" else "No minimum links are required in a slab.")
+          + " Where the section is too small for the shear the curve is drawn at the largest admissible "
+          "amount and the table shows '-'.</p>")
+
     # checks
-    crow = [[_status_badge(c.status), E(c.name), E(c.location), f"{c.demand:.2f}", f"{c.limit:.2f}", E(c.unit),
+    crow = [[_status_badge(c.status), E(c.name), E(c.location), f"{c.demand:.2f}",
+             ("≤ " if c.kind == "max" else "≥ ") + f"{c.limit:.2f}", E(c.unit),
              f"{c.ratio:.2f}", E(c.clause) + ("" if c.verified else " " + UNVERIFIED), E(c.note)]
             for c in r.checks]
     checks = (_table(["Status", "Check", "Location", "Demand", "Limit", "Unit", "Ratio", "Clause", "Note"], crow,
                      "checks")
-              + "<p class='cap'>Stresses: tension +, compression −; compression checks compare magnitudes. "
+              + "<p class='cap'>Limit: ≤ = the demand may not exceed it, ≥ = the provided value may not be less "
+                "(minimum requirements). Ratio ≤ 1.00 passes in both cases. "
+                "Stresses: tension +, compression −; compression checks compare magnitudes. "
                 "ADVISORY = a reference value (not a code limit) is exceeded; read the note. "
                 "A code value is shown as <i>unverified</i> until it has been checked against the licensed "
                 "code text (see User manual → Code value register).</p>")
@@ -417,7 +567,7 @@ def build_report(r: Results, verification_results) -> str:
 
     tabs = [("summary", "Summary", summary), ("elev", "Elevation & tendon", elev),
             ("force", "Tendon force", force), ("eq", "Equivalent loads", eq), ("mom", "Moments", mom),
-            ("stress", "Stresses", st_html), ("checks", "Checks", checks),
+            ("stress", "Stresses", st_html), ("strength", "Strength", strength), ("checks", "Checks", checks),
             ("manual", "User manual", _md_html(_doc("user_manual.md"))),
             ("theory", "Theory", _md_html(_doc("theory.md"))), ("verif", "Verification", ver)]
     nav = "".join(f'<button class="tabbtn{" on" if i == 0 else ""}" data-tab="{k}">{E(t)}</button>'
@@ -490,6 +640,9 @@ th{color:var(--ink2);font-weight:600;font-size:12px}
 .tendon{fill:none;stroke:var(--s1);stroke-width:2.6}
 .key{fill:var(--s1);stroke:var(--surf);stroke-width:2}.infl{fill:var(--surf);stroke:var(--s1);stroke-width:1.8}
 .cgslabel{fill:var(--ink);font-size:12px;font-weight:600}
+.beamline{stroke:var(--ink);stroke-width:3.2;stroke-linecap:round}
+.barlabel{fill:var(--ink);font-size:11.5px;font-weight:600;paint-order:stroke;stroke:var(--surf);stroke-width:3px}
+.barpoint{fill:var(--ink);stroke:var(--surf);stroke-width:1.5}
 .support{fill:var(--ink2)}.column{fill:var(--axis);stroke:var(--ink2);stroke-width:1}
 .face{stroke:var(--ink2);stroke-dasharray:2 3;stroke-width:1}.dim{stroke:var(--ink2);stroke-width:1}
 .tip{position:absolute;pointer-events:none;background:var(--surf);color:var(--ink);border:1px solid var(--border);
@@ -528,8 +681,9 @@ document.querySelectorAll('figure.chart').forEach(fig=>{
   const x=meta.x0+(sx-meta.pl)/(meta.pr-meta.pl)*(meta.x1-meta.x0);
   xh.setAttribute('x1',sx);xh.setAttribute('x2',sx);xh.setAttribute('visibility','visible');
   let h='<b>x = '+x.toFixed(2)+' m</b>';
-  meta.series.forEach(s=>{h+='<br><span class="sw" style="background:var(--s'+s.slot+')"></span>'+s.name+': <b>'+
-   interp(s.x,s.y,x).toFixed(Math.abs(interp(s.x,s.y,x))>=100?0:2)+'</b> '+meta.unit});
+  meta.series.forEach(s=>{let v=interp(s.x,s.y,x);if(meta.abs)v=Math.abs(v);
+   h+='<br><span class="sw" style="background:var(--s'+s.slot+',var(--ink2))"></span>'+s.name+': <b>'+
+   v.toFixed(Math.abs(v)>=100?0:2)+'</b> '+meta.unit});
   tip.innerHTML=h;tip.hidden=false;const fr=fig.getBoundingClientRect();
   let left=ev.clientX-fr.left+14;if(left+tip.offsetWidth>fr.width)left=ev.clientX-fr.left-tip.offsetWidth-14;
   tip.style.left=Math.max(0,left)+'px';tip.style.top=(ev.clientY-fr.top+12)+'px'});

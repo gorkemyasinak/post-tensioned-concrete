@@ -57,6 +57,8 @@ class Check:
     def ratio(self) -> float:
         if self.kind == "max":
             return abs(self.demand) / abs(self.limit) if self.limit else float("inf")
+        if not self.limit:                       # nothing is required
+            return 0.0
         return abs(self.limit) / abs(self.demand) if self.demand else float("inf")
 
 

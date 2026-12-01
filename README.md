@@ -2,7 +2,7 @@
 
 Research and an open, verified calculation tool for **post-tensioned (PT) concrete design**.
 
-## ptconcrete - the calculation tool (v0.1, development preview)
+## ptconcrete - the calculation tool (development preview)
 
 `ptconcrete` is a Python package that analyses post-tensioned beams and slab strips:
 
@@ -15,7 +15,12 @@ Research and an open, verified calculation tool for **post-tensioned (PT) concre
   long-term (lump sum or EC2 Eq. 5.46 with relaxation)
 * equivalent (balancing) loads, **primary and secondary (hyperstatic) moments**
 * service stresses at transfer / service / sustained loading with live-load pattern envelope
-* stressing limits and stress checks for **ACI 318-19** and **EN 1992-1-1:2004**, ULS demand incl. 1.0·M2
+* stressing limits and stress checks for **ACI 318-19** and **EN 1992-1-1:2004**
+* **strength checks with non-prestressed reinforcement**: flexural strength (bonded and unbonded tendons, bars),
+  minimum reinforcement and one-way shear, with factored moments that include the secondary moment
+  (punching shear is not checked)
+* **required reinforcement**: diagrams of the bar area and of the links needed along the member, and a
+  table per critical section (each span and each support)
 * a self-contained HTML report with a built-in **user manual, theory manual and verification results**
 
 **Desktop application for Windows (no Python needed):** download `ptconcrete-windows.zip`
@@ -34,7 +39,7 @@ pip install -e ".[dev]"
 ptconcrete gui               # graphical user interface in the browser
 ptconcrete example flat_slab_strip_aci > slab.toml
 ptconcrete run slab.toml -o slab.html
-ptconcrete verify            # 19 verification cases
+ptconcrete verify            # 25 verification cases
 pytest
 ```
 

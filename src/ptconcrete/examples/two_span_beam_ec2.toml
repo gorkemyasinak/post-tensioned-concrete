@@ -18,6 +18,7 @@ fci = 30
 [strand]
 type  = "Y1860S7-15.7"
 count = 12                    # one 12-strand tendon
+bonded = true                 # grouted duct
 
 [stressing]
 end = "both"
@@ -42,6 +43,15 @@ superimposed_dead = 15.0      # kN/m
 live = 20.0                   # kN/m
 load_unit = "kN/m"
 psi2 = 0.3
+
+[reinforcement]
+fy = 500                      # fyk [MPa]
+axis_bottom = 50              # soffit to the centroid of the bottom bars [mm]
+axis_top = 50
+bottom = [1257, 1257]         # 4 dia. 20 per span [mm2]
+top = [0, 3927, 0]            # 8 dia. 25 over the interior support
+fyt = 500
+links = [1005, 1005]          # Asw/s [mm2/m]: two legs dia. 8 at 100 mm
 
 [[spans]]
 length = 18.0

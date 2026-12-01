@@ -21,6 +21,7 @@ density = 25  # kN/m3
 [strand]
 type  = "A416-270-0.5"        # preset (see user manual) or give area/fpk/fp01k/Ep
 count = 23                    # strands in the strip
+bonded = false                # unbonded monostrands (true: bonded tendons in grouted ducts)
 
 [stressing]
 end = "left"                  # "left", "right" or "both"
@@ -43,6 +44,15 @@ live = 3.0                    # kN/m2
 load_unit = "kN/m2"           # multiplied by the strip width
 psi2 = 0.3                    # sustained part of live load
 live_pattern = true
+
+# Non-prestressed (bonded) reinforcement: totals for the strip [mm2]. Bottom bars per span,
+# top bars per support. Used for the flexural strength and the minimum bonded reinforcement.
+[reinforcement]
+fy = 420                      # MPa
+axis_bottom = 30              # soffit to the centroid of the bottom bars [mm]
+axis_top = 30                 # top surface to the centroid of the top bars [mm]
+bottom = [1600, 0, 1600]      # e.g. 15 dia. 12 in the end spans
+top = [1500, 2100, 2100, 1500]
 
 # Column widths in the span direction (mm), one per support. Over interior columns the tendon
 # runs flat between the column faces (flat-top profile). At the exterior supports the simple

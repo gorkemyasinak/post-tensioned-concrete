@@ -25,6 +25,7 @@ density = 25.0
 [strand]
 type = "Y1860S7-15.7"
 count = 9
+bonded = false                # unbonded tendons
 
 [stressing]
 end = "both"
@@ -47,6 +48,16 @@ live = 10.0
 load_unit = "kN/m"
 psi2 = 0.3
 live_pattern = true
+
+# Bars and links: totals for the beam. Bottom bars per span, top bars per support, links per span.
+[reinforcement]
+fy = 420
+axis_bottom = 50
+axis_top = 50
+bottom = [804, 1005]          # 4 and 5 dia. 16
+top = [0, 1005, 0]
+fyt = 420
+links = [335, 335]            # Av/s [mm2/m]: two legs dia. 8 at 300 mm
 
 [supports]
 width = [400, 500, 400]

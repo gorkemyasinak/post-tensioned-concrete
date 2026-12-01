@@ -36,6 +36,25 @@ class Loads:
 
 
 @dataclass
+class Reinforcement:
+    """Non-prestressed (bonded) reinforcement and shear links.
+
+    The bars are described by region: ``bottom`` holds one area per span (sagging moments in that
+    span), ``top`` one area per support (hogging moments in the half spans next to it). Curtailment
+    and anchorage are not checked. Areas are totals for the analysed section (strip width / beam).
+    """
+
+    fy: float = 420.0                # yield strength of the longitudinal bars [MPa] (EC2: f_yk)
+    Es: float = 200000.0             # MPa
+    axis_bottom: float = 40.0        # soffit to the centroid of the bottom bars [mm]
+    axis_top: float = 40.0           # top surface to the centroid of the top bars [mm]
+    bottom: list[float] = field(default_factory=list)    # mm^2, one per span
+    top: list[float] = field(default_factory=list)       # mm^2, one per support
+    fyt: float = 420.0               # yield strength of the links [MPa] (EC2: f_ywk)
+    links: list[float] = field(default_factory=list)     # A_v / s [mm^2/m], one per span
+
+
+@dataclass
 class Model:
     title: str
     code: str
@@ -58,6 +77,8 @@ class Model:
     end_zone: float = 0.0            # m from each end treated as "end of a simply supported member" (ACI)
     layout: Layout | None = None     # section per span and vertical alignment (None: ``section`` everywhere)
     cgs_refs: list[dict] | None = None   # how the CGS input was measured, per span (for the report)
+    bonded: bool = False             # tendons bonded to the concrete (grouted ducts) or unbonded
+    reinforcement: Reinforcement = field(default_factory=Reinforcement)
 
     @property
     def lay(self) -> Layout:
@@ -168,6 +189,39 @@ def _strand(d: dict) -> Strand:
     return Strand(d.get("name", "custom"), float(d["area"]), float(d["fpk"]), float(d["fp01k"]), float(d["Ep"]))
 
 
+def _per(value, n: int, what: str, key: str) -> list[float]:
+    """One number per span / support: a list of n numbers, or one number used everywhere."""
+    if value is None:
+        return [0.0] * n
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return [float(value)] * n
+    if not isinstance(value, (list, tuple)) or len(value) != n:
+        raise ValueError(f"reinforcement.{key} needs one value per {what} ({n}) or a single number")
+    out = [float(v) for v in value]
+    if any(v < 0 for v in out):
+        raise ValueError(f"reinforcement.{key} cannot be negative")
+    return out
+
+
+def _reinforcement(d: dict, code: str, sections) -> Reinforcement:
+    from .codes import get_code
+    n = len(sections)
+    fy = float(d.get("fy", get_code(code).DEFAULT_FY))
+    r = Reinforcement(fy=fy, Es=float(d.get("Es", 200000.0)), axis_bottom=float(d.get("axis_bottom", 40.0)),
+                      axis_top=float(d.get("axis_top", 40.0)), bottom=_per(d.get("bottom"), n, "span", "bottom"),
+                      top=_per(d.get("top"), n + 1, "support", "top"), fyt=float(d.get("fyt", fy)),
+                      links=_per(d.get("links"), n, "span", "links"))
+    if r.fy <= 0 or r.fyt <= 0 or r.Es <= 0:
+        raise ValueError("reinforcement: fy, fyt and Es must be positive")
+    hmin = min(float(sec.h) for sec in sections)
+    if not (0 < r.axis_bottom < hmin and 0 < r.axis_top < hmin):
+        raise ValueError("reinforcement: axis_bottom and axis_top must lie inside the section depth")
+    unknown = set(d) - {"fy", "Es", "axis_bottom", "axis_top", "bottom", "top", "fyt", "links"}
+    if unknown:
+        raise ValueError(f"reinforcement: unknown key(s) {', '.join(sorted(unknown))}")
+    return r
+
+
 def model_from_dict(d: dict) -> Model:
     """Build a Model from a parsed TOML/JSON dictionary."""
     proj = d.get("project", {})
@@ -207,7 +261,8 @@ def model_from_dict(d: dict) -> Model:
                  long_term=lt, loads=loads, rot_springs=springs,
                  support_widths=[float(w) for w in widths] if widths is not None else None,
                  elements_per_span=int(proj.get("elements_per_span", 120)), end_zone=end_zone,
-                 layout=layout, cgs_refs=cgs_refs)
+                 layout=layout, cgs_refs=cgs_refs, bonded=bool(d["strand"].get("bonded", False)),
+                 reinforcement=_reinforcement(d.get("reinforcement", {}), code, layout.sections))
 
 
 def load_model(path: str | Path) -> Model:

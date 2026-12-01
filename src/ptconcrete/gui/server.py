@@ -85,7 +85,8 @@ def api_run(model: dict) -> dict:
     summary = {"title": res.model.title, "precompression": res.precompression, "loss_lt": res.loss_lt,
                "loss_es": res.loss_es, "pass": status.count("pass"), "fail": status.count("fail"),
                "warn": status.count("warn"), "n": len(status),
-               "failing": [f"{c.name} ({c.location}): {c.demand:.2f} vs {c.limit:.2f} {c.unit}"
+               "failing": [f"{c.name}{f' ({c.location})' if c.location else ''}: {c.demand:.2f} "
+                           f"{'>' if c.kind == 'max' else '<'} {c.limit:.2f} {c.unit}"
                            for c in res.checks if c.status != "pass"],
                "balance": [{"span": b["span"], "w_bal": b["w_bal"], "pct_dead": b["pct_dead"]}
                            for b in res.span_balance]}

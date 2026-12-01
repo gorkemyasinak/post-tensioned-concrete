@@ -20,7 +20,7 @@ Sign conventions:
   as positive UPWARD (``w_up``) because that is how designers talk about balancing.
 """
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 from .materials import Concrete, Strand, STRANDS  # noqa: F401
 from .section import RectangularSection, TSection  # noqa: F401

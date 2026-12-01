@@ -194,15 +194,107 @@ With P compression positive, M sagging positive and stresses tension positive:
 Gross uncracked section properties are used; for two-way slabs the stresses are averages over
 the design strip width.
 
-## 11. Ultimate demand
+## 11. Ultimate limit state (V20-V25)
+
+### 11.1 Factored actions
 
   M<sub>u</sub> = γ<sub>D</sub>(M<sub>sw</sub> + M<sub>SDL</sub>) + γ<sub>L</sub>·M<sub>live,env</sub> + 1.0·M<sub>2</sub>
 
-ACI 318-19: γ<sub>D</sub> = 1.2, γ<sub>L</sub> = 1.6. EN 1990 Eq. 6.10: γ<sub>G</sub> = 1.35, γ<sub>Q</sub> = 1.5. The secondary
-moment enters with a factor of 1.0 in both codes. The primary moment is not part of the demand;
-it is accounted for in the section capacity (tendon force at ultimate). The capacity check is on
-the roadmap; the f<sub>ps</sub> functions (ACI 20.3.2.3.1 bonded, 20.3.2.4.1 unbonded) are already
-implemented and verified against hand calculations (V05).
+ACI 318-19: γ<sub>D</sub> = 1.2, γ<sub>L</sub> = 1.6, and 1.4(M<sub>sw</sub> + M<sub>SDL</sub>) where it governs.
+EN 1990 Eq. 6.10: γ<sub>G</sub> = 1.35, γ<sub>Q</sub> = 1.5. The secondary moment enters with a factor of 1.0 in
+both codes. The primary moment is not part of the demand: it is the tendon force in the section
+strength. The shear is formed in the same way; it is obtained from the end moments of every
+element, V = dM/dx = (M<sub>j</sub> − M<sub>i</sub>)/ℓ ± qℓ/2, which for the prestress gives the secondary shear
+(V24 checks this route against statics).
+
+### 11.2 Flexural strength
+
+At every station the neutral axis depth c follows from the equilibrium of forces,
+
+  f<sub>block</sub>·A<sub>c</sub>(k·c) = A<sub>p</sub>·σ<sub>p</sub>(c) + A<sub>s</sub>·σ<sub>s</sub>(c),
+
+solved by bisection, where A<sub>c</sub>(a) is the area of the section within a depth a of the compression
+face (rectangle or T, flange in compression or in tension), and the moment of resistance is the
+moment of the two tensile forces about the centroid of that area. The bars are at their own
+strain, σ<sub>s</sub> = E<sub>s</sub>·ε<sub>cu</sub>(d − c)/c ≤ f<sub>y</sub>; bars in the compression zone are ignored.
+
+| | ACI 318-19 | EN 1992-1-1 |
+|---|---|---|
+| Block | 0.85 f'c over a = β<sub>1</sub>c, ε<sub>cu</sub> = 0.003 | η f<sub>cd</sub> over λx, ε<sub>cu3</sub> = 0.0035 (to C50/60) |
+| Bonded tendon | f<sub>ps</sub> of Eq. 20.3.2.3.1 | E<sub>p</sub>[σ<sub>p,eff</sub>/E<sub>p</sub> + ε<sub>cu3</sub>(d<sub>p</sub> − x)/x] ≤ f<sub>pd</sub> |
+| Unbonded tendon | f<sub>ps</sub> of Table 20.3.2.4.1 (ℓ<sub>n</sub>/h from the clear span) | σ<sub>p,eff</sub> + 100 MPa ≤ f<sub>pd</sub> |
+| Design value | φM<sub>n</sub>, φ from ε<sub>t</sub> of the outermost tension layer | M<sub>Rd</sub> with f<sub>cd</sub>, f<sub>pd</sub>, f<sub>yd</sub> |
+
+For the bonded EC2 tendon the decompression strain of the concrete at the tendon level is
+neglected (safe side). Where the tendon lies in the compression zone, or f<sub>se</sub> < 0.5 f<sub>pu</sub>, the
+ACI expressions do not apply and f<sub>ps</sub> = f<sub>se</sub> is used.
+
+### 11.3 Cracking moment and minimum reinforcement
+
+A section with a tendon force P at eccentricity e, subjected to a moment M (everything except
+the primary moment, so including M<sub>2</sub>, like M<sub>u</sub>), reaches the tensile strength f at the extreme
+fibre when
+
+  M<sub>cr</sub> = Z·(f + P/A) + P·e  (sagging, bottom fibre),  M<sub>cr</sub> = Z·(f + P/A) − P·e  (hogging, top fibre),
+
+with Z the section modulus of that fibre and e positive below the centroid. f is f<sub>r</sub> = 0.62√f'c
+(ACI) or f<sub>ctm</sub> (EC2). The strength is compared with 1.2 M<sub>cr</sub> (ACI, bonded tendons) or
+1.15 M<sub>cr</sub> (EC2, unbonded tendons) at the governing station of each region.
+
+Minimum bonded reinforcement by area: A<sub>ct</sub> (ACI) is the part of the gross section between the
+tension face and the centroid. For two-way slabs N<sub>c</sub> is the resultant of the tensile stresses of
+the service stress diagram at the station of largest bottom tension, N<sub>c</sub> = ½·f<sub>t</sub>·h<sub>t</sub>·b with
+h<sub>t</sub> = h·f<sub>t</sub>/(f<sub>t</sub> − f<sub>top</sub>). For EC2, b<sub>t</sub> is the web width when the flange is in compression
+and the mean width of the part above the centroid when it is in tension.
+
+### 11.4 One-way shear
+
+The effective depth d is that of the centroid of the tendon (if it lies in the tension half of
+the section) and the tension bars; ACI takes at least 0.8h. The moment used with the shear in
+ACI Table 22.5.6.2 is the larger factored moment of the envelope at that station, which gives the
+smaller V<sub>c</sub>. For EC2, where V<sub>Ed</sub> exceeds V<sub>Rd,c</sub> the links carry the whole shear with the
+flattest strut (cot θ ≤ 2.5) that does not crush: cot θ + tan θ = α<sub>cw</sub>b<sub>w</sub>zν<sub>1</sub>f<sub>cd</sub>/V<sub>Ed</sub>.
+Stations inside the support zones (support half-width plus h/2 for ACI, plus d for EC2) are not
+checked. The vertical component of the tendon force is not deducted.
+
+### 11.5 Required reinforcement (V25)
+
+The strength checks use the bars and links of the input. In addition the program works out what
+would be needed, at every station:
+
+* **Bars.** The area A<sub>s</sub> with which the design strength of 11.2 equals the factored moment,
+  for the bottom face with the sagging moment and for the top face with the hogging moment. It is
+  found by bisection on the strength function itself, so the tendon stress, the neutral axis and
+  (ACI) φ are those of the section *with* that area. The upper bound of the search is doubled from
+  100 mm² until the strength is enough; if that takes more than 4 % of the gross section the
+  station is reported as not attainable with bars. The result is zero where the tendons alone are
+  enough.
+* **Critical sections.** One per span for the bottom bars (stations of the span with a sagging
+  factored moment) and one per support for the top bars (stations nearest to that support with a
+  hogging factored moment): the largest area of the region and the station where it occurs. The
+  required area of the region is the largest of this value, the area for the cracking rule of
+  11.3 (strength = 1.2 or 1.15 M<sub>cr</sub> at the governing station, where that rule applies) and
+  the minimum reinforcement by area. The ACI allowance to waive the cracking rule where the
+  strength is twice the required strength is not used in this figure.
+* **Resultant.** At every station the resultant is the largest of the three: the area for
+  strength at that station, and the cracking-rule area and the minimum area of its region (both
+  constant over the stations of the region). The rule that gives the largest value governs; with
+  equal values strength is named before the cracking rule and that before the minimum. The
+  minimum is reported with the ratio it comes from (0.4 % of A<sub>ct</sub>, 0.075 % of A<sub>cf</sub>,
+  max(0.26 f<sub>ctm</sub>/f<sub>yk</sub>, 0.13 %) of b<sub>t</sub>·d; the N<sub>c</sub> rule of ACI Table 8.6.2.3 has no
+  ratio), and the table adds ρ = A<sub>s</sub>/(b<sub>w</sub>·d) for comparison between regions. A minimum
+  that applies at a support without a hogging moment (the end support of a slab) appears in the
+  table and as a point on the diagram.
+* **Links.** ACI: A<sub>v</sub>/s = (V<sub>u</sub>/φ − V<sub>c</sub>)/(f<sub>yt</sub>·d), zero where φV<sub>c</sub> ≥ V<sub>u</sub>; not
+  attainable where V<sub>s</sub> would exceed 0.66√f'c·b<sub>w</sub>·d (22.5.1.2). EC2: where V<sub>Ed</sub> > V<sub>Rd,c</sub>,
+  A<sub>sw</sub>/s = V<sub>Ed</sub>/(z·f<sub>ywd</sub>·cot θ) with the strut of 11.4, otherwise zero; not attainable where
+  V<sub>Ed</sub> exceeds V<sub>Rd,max</sub> with cot θ = 1. Inside a support zone the value of the critical
+  section (the first station outside the zone) is kept. The minimum links of beams are a separate
+  curve: ACI where V<sub>u</sub> > 0.5φV<sub>c</sub>, EC2 everywhere.
+
+These are areas at the bar centroid of the input. They say nothing about bar diameter, spacing,
+curtailment or anchorage, and for EC2 the additional tensile force in the longitudinal
+reinforcement caused by the inclined struts (6.2.3(7), the shift rule of 9.2.1.3) is not added.
 
 ## 12. Numerical accuracy
 

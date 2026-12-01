@@ -28,13 +28,22 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
+
+from .. import flexure
 from .base import CodeValue
 
 NAME = "ACI318-19"
 FRICTION_CONVENTION = "ACI"
 LOAD_FACTORS = {"dead": 1.2, "live": 1.6, "secondary": 1.0}
-LOAD_FACTOR_CLAUSE = "ACI 318-19 Eq. 5.3.1b (1.2D+1.6L); 5.3.11 (effects of prestress reactions, factor 1.0)"
-# Compared with the code text. Eq. 5.3.1a (1.4D) and the roof/snow/rain term of 5.3.1b are not included.
+DEAD_ONLY_FACTOR = 1.4            # Eq. 5.3.1a
+LOAD_FACTOR_CLAUSE = ("ACI 318-19 Eqs. 5.3.1a and 5.3.1b (1.4D; 1.2D+1.6L); 5.3.11 (effects of prestress "
+                      "reactions, factor 1.0)")
+# Compared with the code text. The roof/snow/rain term of 5.3.1b and the wind and earthquake
+# combinations are not included.
+DEFAULT_FY = 420.0                # Grade 60 / Grade 420
+RESISTANCE_SYMBOLS = {"M": "φMn", "V": "φVn", "sp": "fps"}
+STRENGTH_VERIFIED = True          # the strength provisions below were compared with the code text
 
 
 def stressing_limits(fpu: float, fpy: float) -> dict[str, CodeValue]:
@@ -101,9 +110,13 @@ def fps_unbonded(fse: float, fc: float, rho_p: float, fpy: float, span_to_depth:
     member depth, ln/h. Compared with the code text in both unit systems.
     """
     a, b_low, b_high = (70.0, 420.0, 210.0) if units == "SI" else (10000.0, 60000.0, 30000.0)
-    if span_to_depth <= 35.0:
-        return min(fse + a + fc / (100.0 * rho_p), fse + b_low, fpy)
-    return min(fse + a + fc / (300.0 * rho_p), fse + b_high, fpy)
+    if np.ndim(fse) == 0 and np.ndim(rho_p) == 0 and np.ndim(span_to_depth) == 0:
+        if span_to_depth <= 35.0:
+            return min(fse + a + fc / (100.0 * rho_p), fse + b_low, fpy)
+        return min(fse + a + fc / (300.0 * rho_p), fse + b_high, fpy)
+    slender = np.asarray(span_to_depth) > 35.0             # one value per section
+    k, cap = np.where(slender, 300.0, 100.0), np.where(slender, b_high, b_low)
+    return np.minimum(np.minimum(fse + a + fc / (k * rho_p), fse + cap), fpy)
 
 
 def gamma_p(fpy_over_fpu: float) -> float:
@@ -143,3 +156,108 @@ def fps_bonded(fpu: float, fpy: float, fc: float, rho_p: float,
     """
     gp = gamma_p(fpy / fpu)
     return fpu * (1.0 - gp / beta1(fc) * (rho_p * fpu / fc + d_over_dp * fy / fc * rho_net))
+
+
+# ----------------------------------------------------------------------------- strength
+# Compared with the code text on 2026-12-01: 22.2.2.1 (0.003), 22.2.2.4.1 (0.85 f'c over
+# a = beta1 c), Table 21.2.2 and 21.2.2.1/21.2.2.2 (phi, eps_ty), Table 21.2.1 (phi = 0.75 for
+# shear), 19.2.3.1 (fr), 7.6.2, 8.6.2.2, 8.6.2.3, 9.6.2 (minimum reinforcement), 22.5.1.2,
+# 22.5.2.1, 22.5.3.1, 22.5.3.3 with Table 20.2.2.4(a), 22.5.6.1, 22.5.6.2, 22.5.8.5.3, 9.4.3.2,
+# 9.6.3.2 and Table 9.6.3.4 (one-way shear). SI coefficients are those of the code's own table of
+# equivalent equations.
+
+def modulus_of_rupture(fc: float) -> CodeValue:
+    return CodeValue(0.62 * math.sqrt(fc), "ACI 318-19 19.2.3.1",
+                     "Modulus of rupture fr = 0.62 lambda sqrt(f'c) (7.5 sqrt(f'c) in psi), normalweight concrete",
+                     verified=True)
+
+
+def minimum_reinforcement_values(fc: float, fy: float) -> dict[str, CodeValue]:
+    """Values of the minimum flexural reinforcement rules of prestressed members."""
+    return {
+        "cracking_factor": CodeValue(1.2, "ACI 318-19 7.6.2.1 / 8.6.2.2 / 9.6.2.1",
+                                     "Bonded tendons: As and Aps develop a factored load of at least 1.2 times "
+                                     "the cracking load based on fr", unit="-", verified=True),
+        "act_ratio": CodeValue(0.004, "ACI 318-19 7.6.2.3 / 9.6.2.3",
+                               "Unbonded tendons, beams and one-way slabs: As,min = 0.004 Act (Act = area between "
+                               "the flexural tension face and the centroid of the gross section)", unit="-",
+                               verified=True),
+        "acf_ratio": CodeValue(0.00075, "ACI 318-19 Table 8.6.2.3",
+                               "Two-way slabs, negative moment at columns: As,min = 0.00075 Acf", unit="-",
+                               verified=True),
+        "ft_not_required": CodeValue(0.17 * math.sqrt(fc), "ACI 318-19 Table 8.6.2.3",
+                                     "Two-way slabs, positive moment: no bonded reinforcement required if "
+                                     "ft <= 0.17 sqrt(f'c) (2 sqrt(f'c) in psi)", verified=True),
+        "nc_steel_stress": CodeValue(0.5 * min(fy, 420.0), "ACI 318-19 Table 8.6.2.3",
+                                     "Two-way slabs, positive moment: As,min = Nc / (0.5 fy), fy <= 420 MPa "
+                                     "(60 000 psi)", verified=True),
+    }
+
+
+def phi_flexure(eps_t, eps_ty):
+    """Strength reduction factor of Table 21.2.2 (members without spirals)."""
+    return np.clip(0.65 + 0.25 * (np.asarray(eps_t) - eps_ty) / 0.003, 0.65, 0.90)
+
+
+def flexural_strength(t1, w1, w2, h, fc, Ap, dp, fse, strand, bonded, As, ds, fy, Es, span_to_depth):
+    """Design flexural strength phi Mn of sections (arrays, see ptconcrete.flexure).
+
+    Tendon stress fps: Eq. 20.3.2.3.1 (bonded) or Table 20.3.2.4.1 (unbonded), both valid for
+    fse >= 0.5 fpu. Where that is not the case, and where the tendon lies in the compression
+    zone, fps = fse is used (safe side). Compression reinforcement is not counted, so the
+    conditions attached to it in 20.3.2.3.1 do not arise. The bars are at their own strain:
+    fs = Es eps_s <= fy.
+    """
+    t1, w1, w2, h, dp, fse, As, ds = np.broadcast_arrays(
+        *(np.asarray(v, dtype=float) for v in (t1, w1, w2, h, dp, fse, As, ds)))
+    b1 = beta1(fc)
+    fpu, fpy = strand.fpk, strand.fp01k
+    dps = np.maximum(dp, 1e-6)
+    rho_p = Ap / (w1 * dps * 1e6)
+    if bonded:
+        fps = fpu * (1.0 - gamma_p(fpy / fpu) / b1 * (rho_p * fpu / fc + As * fy / (w1 * dps * 1e6 * fc)))
+    else:
+        fps = fps_unbonded(fse, fc, np.maximum(rho_p, 1e-12), fpy, span_to_depth)
+    fps = np.where(fse >= 0.5 * fpu, fps, fse)
+    kw = dict(t1=t1, w1=w1, w2=w2, h=h, f_block=0.85 * fc, k_block=b1, eps_cu=0.003, Ap=Ap, dp=dp,
+              As=As, ds=ds, fy=fy, Es=Es)
+    first = flexure.solve(tendon_stress=lambda c: fps, **kw)
+    fps = np.where(dp > first["c"], fps, fse)              # tendon in the compression zone
+    res = flexure.solve(tendon_stress=lambda c: fps, **kw)
+    bars_outer = (As > 0) & (ds >= dp)
+    dt = np.where(As > 0, np.maximum(dp, ds), dp)
+    eps_t = 0.003 * (dt - res["c"]) / res["c"]
+    phi = phi_flexure(eps_t, np.where(bars_outer, fy / Es, 0.002))
+    res.update(MRd=phi * res["M"], factor=phi, eps_t=eps_t)
+    return res
+
+
+def shear_strength(fc, bw, h, d, dp, Ap, fse, strand, As, fy, V, M, links, fyt, **_):
+    """One-way design shear strength phi (Vc + Vs) [kN], approximate method of Table 22.5.6.2.
+
+    bw, h, d, dp in m; V [kN] and M [kN*m] are the factored shear and the moment used with it
+    (magnitudes); links = Av/s [mm^2/m]. ``applicable`` is False where
+    Aps fse < 0.4 (Aps fpu + As fy): the code then refers to 22.5.5, which is not implemented.
+
+    ``links_req`` is the Av/s with which phi (Vc + Vs) = V: (V / phi - Vc) / (fyt d), zero where
+    the concrete is enough and NaN where it would need Vs above the limit of 22.5.1.2 (the
+    section is too small); ``links_max`` is the Av/s at that limit.
+    """
+    rt = min(math.sqrt(fc), 8.3)                           # 22.5.3.1: sqrt(f'c) <= 100 psi
+    dd = np.maximum(d, 0.8 * h)                            # 22.5.2.1
+    area = bw * dd * 1e6                                   # mm^2
+    ratio = np.where(M > 1e-9, V * dp / np.where(M > 1e-9, M, 1.0), np.inf)   # dp, not 0.8 h
+    vc = np.minimum(np.minimum(0.05 * rt + 4.8 * ratio, 0.05 * rt + 4.8), 0.42 * rt)
+    Vc = np.maximum(vc, 0.17 * rt) * area / 1000.0
+    fyt = min(fyt, 420.0)                                  # 22.5.3.3, Table 20.2.2.4(a)
+    Vs_max = 0.66 * rt * area / 1000.0                     # 22.5.1.2
+    Vs = np.minimum(links * fyt * dd / 1000.0, Vs_max)
+    usual = np.maximum(0.062 * math.sqrt(fc), 0.35) * bw * 1000.0 / fyt                  # mm^2/mm
+    by_tendon = Ap * strand.fpk / (80.0 * fyt * dd * 1000.0) * np.sqrt(dd / bw)
+    Vs_req = np.maximum(V / 0.75 - Vc, 0.0)
+    return {"VRd": 0.75 * (Vc + Vs), "Vc": Vc, "Vs": Vs, "factor": 0.75, "d": dd,
+            "links_req": np.where(Vs_req <= Vs_max * (1 + 1e-9), Vs_req * 1000.0 / (fyt * dd), np.nan),
+            "links_max": Vs_max * 1000.0 / (fyt * dd),
+            "links_min": np.minimum(usual, by_tendon) * 1000.0,              # mm^2/m, Table 9.6.3.4
+            "links_needed": V > 0.5 * 0.75 * Vc,                             # 9.6.3.2 (beams)
+            "applicable": Ap * fse >= 0.4 * (Ap * strand.fpk + As * fy)}

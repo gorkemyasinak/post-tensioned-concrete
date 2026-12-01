@@ -3,6 +3,51 @@
 One section per released version (`## vX.Y.Z`). The section of the version in
 `pyproject.toml` becomes the GitHub release notes automatically.
 
+## v0.3.0 - 2026-12-01 - reinforcement and strength checks
+
+### Added
+
+* **Non-prestressed reinforcement** as input: bottom bars per span, top bars per support and
+  shear links per span (`[reinforcement]`, *Reinforcement* in the interface), and whether the
+  tendons are **bonded or unbonded** (`[strand] bonded`).
+* **Flexural strength** at every station, for ACI 318-19 (φM<sub>n</sub> with f<sub>ps</sub> of 20.3.2.3.1 or
+  20.3.2.4.1 and φ of Table 21.2.2) and EN 1992-1-1 (M<sub>Rd</sub> with the rectangular stress block;
+  bonded tendons by strain compatibility, unbonded with +100 MPa). The report names the governing
+  station of each span and support and the bar area that would be needed for strength.
+* **Minimum reinforcement:** ACI 1.2 M<sub>cr</sub> (bonded), 0.004 A<sub>ct</sub> (unbonded beams) and Table 8.6.2.3
+  for two-way slabs; EC2 Eq. 9.1N and 1.15 M<sub>cr</sub> (unbonded).
+* **One-way shear** per span with the links given, and the minimum links of beams: ACI Table
+  22.5.6.2, EC2 6.2.2 and 6.2.3 (variable strut inclination).
+* **Required reinforcement:** the bar area for strength at every station on both faces. The
+  resultant of strength, cracking rule and minimum reinforcement is drawn on the member, coloured
+  by what governs and labelled at the critical section of every span and support (the minimum
+  with its ratio); a second diagram shows the components, and a table with one critical section
+  per span (bottom bars) and per support (top bars) gives the area for strength, for the cracking
+  rule, the minimum with its ratio, the resulting requirement, what governs it and the ratios ρ. The
+  same for shear: the links for strength along the member (ACI V<sub>s</sub> = V<sub>u</sub>/φ − V<sub>c</sub>, EC2
+  6.2.3 with the flattest strut), the minimum links and the provided links.
+* A **Strength** tab in the report: factored moments against the strength along the member, the
+  section calculation at each governing station, minimum reinforcement, required reinforcement
+  and shear.
+* Verification cases V20-V25 (hand calculations): 25 cases in total.
+
+### Changed
+
+* ACI factored moments now include 1.4D (Eq. 5.3.1a) where it governs.
+* The Checks table shows the direction of every limit (≤ or ≥), so that minimum requirements such
+  as the average precompression are not read as exceeded limits.
+* The bundled examples carry reinforcement so that they satisfy the new checks.
+
+### Not covered
+
+* **Punching shear** (the model is a strip without column geometry), moments at support faces,
+  redistribution, bar curtailment and anchorage - see *Checks performed* in the user manual.
+
+### Code values
+
+* The strength provisions were compared with the texts of ACI 318-19 and EN 1992-1-1:2004 on
+  2026-12-01; they are listed in the code value register with the interpretations made.
+
 ## v0.2.0 - 2026-11-30 - desktop application
 
 ### Fixed

@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ptconcrete import SpanProfile, analyse, build_profile, load_model
+from ptconcrete import SpanProfile, analyse, build_profile, examples, load_model, tomlio
 from ptconcrete.model import model_from_dict
 
 EX = Path(__file__).resolve().parents[1] / "src" / "ptconcrete" / "examples"
@@ -146,7 +146,7 @@ def test_verification_suite_has_a_published_case_and_passes():
     from ptconcrete.verification import run_all
 
     results = run_all()
-    assert all(r.passed for r in results) and len(results) == 19
+    assert all(r.passed for r in results) and len(results) == 25
     assert [r.id for r in results if r.reference_type == "published"] == ["V16", "V18"]
 
 
@@ -227,3 +227,180 @@ def test_preview_of_a_stepped_member():
     assert not p["info"]["warnings"]
     html = api_run(_stepped())["html"]
     assert "Changes of section" in html and "tops flush" in html
+
+
+# ----------------------------------------------------------------------------- strength (ULS)
+def _strength_model(**over):
+    d = tomlio.loads(examples.text("flat_slab_strip_aci"))
+    for key, val in over.items():
+        d.setdefault(key, {}).update(val)
+    return d
+
+
+def test_examples_pass_every_code_check_with_their_reinforcement():
+    for name in examples.names():
+        r = analyse(model_from_dict(tomlio.loads(examples.text(name))))
+        assert not [c.name for c in r.checks if c.status == "fail"], name
+        kinds = {c.name.split(",")[0] for c in r.checks}
+        assert {"Flexural strength", "One-way shear"} <= kinds, name
+
+
+def test_reinforcement_input_is_validated_and_defaults_to_none():
+    d = _strength_model()
+    del d["reinforcement"]
+    m = model_from_dict(d)
+    assert m.reinforcement.bottom == [0.0] * 3 and m.reinforcement.top == [0.0] * 4 and not m.bonded
+    assert m.reinforcement.fy == 420.0
+    ec2 = tomlio.loads(examples.text("two_span_beam_ec2"))
+    del ec2["reinforcement"]
+    assert model_from_dict(ec2).reinforcement.fy == 500.0 and model_from_dict(ec2).bonded
+    assert model_from_dict(_strength_model(reinforcement={"bottom": 800})).reinforcement.bottom == [800.0] * 3
+    for bad in ({"bottom": [1, 2]}, {"top": [1, 2, 3]}, {"links": [-1, 0, 0]}, {"axis_top": 400}, {"cover": 30}):
+        with pytest.raises(ValueError, match="reinforcement"):
+            model_from_dict(_strength_model(reinforcement=bad))
+
+
+def test_bars_raise_the_strength_and_missing_bars_fail_the_minimum():
+    def checks(d):
+        return {c.name: c for c in analyse(model_from_dict(d)).checks}
+    with_bars = checks(_strength_model())
+    none = _strength_model()
+    del none["reinforcement"]
+    without = checks(none)
+    name = "Flexural strength, hogging, support S2"
+    assert with_bars[name].ok and not without[name].ok
+    assert with_bars[name].demand == pytest.approx(without[name].demand)        # same factored moment
+    assert with_bars[name].limit > without[name].limit
+    assert "bars for strength" in without[name].note
+    low = without["Minimum bonded reinforcement, top, support S2"]
+    assert low.kind == "min" and not low.ok and low.limit == pytest.approx(0.00075 * 8000 * 250)
+    assert low.clause == "ACI 318-19 Table 8.6.2.3" and low.verified
+
+
+def test_bonded_and_unbonded_tendons_use_different_rules():
+    def names(d):
+        return [c.name for c in analyse(model_from_dict(d)).checks]
+    beam = tomlio.loads(examples.text("stepped_two_span_beam_aci"))
+    assert any(n.startswith("Minimum bonded reinforcement") for n in names(beam))
+    assert not any(n.startswith("Strength above cracking") for n in names(beam))
+    beam["strand"]["bonded"] = True
+    assert any(n.startswith("Strength above cracking (1.2 Mcr)") for n in names(beam))
+    assert not any(n.startswith("Minimum bonded reinforcement") for n in names(beam))
+    ec2 = tomlio.loads(examples.text("two_span_beam_ec2"))
+    ec2["strand"]["bonded"] = False
+    assert any(n.startswith("Strength above cracking (1.15 Mcr)") for n in names(ec2))
+
+
+def test_shear_follows_from_the_moments_and_the_report_has_a_strength_tab():
+    from ptconcrete.gui.server import api_run
+    d = tomlio.loads(examples.text("two_span_beam_ec2"))
+    r = analyse(model_from_dict(d))
+    w = 1.35 * (r.span_balance[0]["sw"] + 15.0) + 1.5 * 20.0
+    assert np.all(r.Vu_max >= r.Vu_min - 1e-9) and np.all(np.isfinite(r.Vu_max))
+    # the largest shear lies between the simple-span value and the fixed-end value of a propped span
+    assert 0.5 * w * 18.0 < np.abs(r.Vu_min).max() < 0.7 * w * 18.0
+    assert np.all(r.strength["MRd_pos"] > 0) and np.all(r.strength["VRd"] > 0)
+    out = api_run(d)
+    assert 'id="tab-strength"' in out["html"] and "One-way shear" in out["html"]
+    assert "≥ " in out["html"] and "≤ " in out["html"]                    # direction of every limit
+
+
+def _bare(name):
+    """Example without bars and links, to let the program say what it needs."""
+    d = tomlio.loads(examples.text(name))
+    n = len(d["spans"])
+    d["reinforcement"].update(bottom=[0.0] * n, top=[0.0] * (n + 1), links=[0.0] * n)
+    return d
+
+
+def _with_required_bars(d):
+    for q in analyse(model_from_dict(d)).strength["reinforcement"]:
+        d["reinforcement"][q["face"]][int(q["region"].split()[-1].lstrip("S")) - 1] = q["required"]
+    return d
+
+
+def test_the_required_reinforcement_is_enough_and_less_is_not():
+    ours = ("Flexural strength", "Minimum bonded reinforcement", "One-way shear", "Minimum shear reinforcement")
+    for name in examples.names():
+        d = _with_required_bars(_bare(name))
+        r = analyse(model_from_dict(d))                       # the bars change d for shear: links come second
+        for q in r.strength["shear"]:
+            d["reinforcement"]["links"][q["span"] - 1] = q["links_total"]
+        r = analyse(model_from_dict(d))
+        assert not [c.name for c in r.checks if c.name.startswith(ours) and c.status != "pass"], name
+        assert all(q["ok"] for q in r.strength["reinforcement"]), name
+        # the curve along the member never asks for more than the table of its region
+        u = r.strength
+        assert np.nanmax(u["As_req_bot"]) <= max(d["reinforcement"]["bottom"]) + 1e-6
+        assert np.nanmax(u["As_req_top"]) <= max(d["reinforcement"]["top"]) + 1e-6
+        assert np.nanmax(u["links_req"]) <= max(d["reinforcement"]["links"]) + 1e-6
+    d = _with_required_bars(_bare("two_span_beam_ec2"))
+    strength = [q for q in analyse(model_from_dict(d)).strength["reinforcement"] if q["strength"] > 0]
+    assert strength
+    d["reinforcement"]["bottom"] = [0.97 * v for v in d["reinforcement"]["bottom"]]
+    short = {c.name: c for c in analyse(model_from_dict(d)).checks}
+    assert not short["Flexural strength, sagging, span 1"].ok
+    assert "bars for strength" in short["Flexural strength, sagging, span 1"].note
+    assert "links for strength" in short["One-way shear, span 1"].note
+
+
+def test_the_support_zone_keeps_the_links_of_its_critical_section():
+    r = analyse(model_from_dict(tomlio.loads(examples.text("two_span_beam_ec2"))))
+    u = r.strength
+    inside = ~u["outside"]
+    assert inside.any() and np.all(np.isfinite(u["links_req"]))
+    first = int(np.argmax(u["outside"]))                      # critical section next to the first support
+    assert np.all(u["links_req"][:first] == u["links_req"][first])
+    assert u["shear"][0]["links_req"] == pytest.approx(np.max(u["links_req"][r.xs <= 18.0]))
+    assert np.all(u["links_min"] == pytest.approx(u["shear"][0]["links_min"]))    # beams: everywhere (EC2)
+
+
+def test_a_section_that_is_too_small_is_reported_and_the_report_still_renders():
+    from ptconcrete.gui.server import api_run
+    d = tomlio.loads(examples.text("two_span_beam_ec2"))
+    d["loads"]["live"] = 400.0
+    n = len(d["spans"])
+    d["reinforcement"].update(bottom=[0.0] * n, top=[0.0] * (n + 1), links=[0.0] * n)
+    r = analyse(model_from_dict(d))
+    u = r.strength
+    assert np.isnan(u["As_req_top"]).any() and np.isnan(u["links_req"]).any()
+    row = next(q for q in u["reinforcement"] if q["region"] == "support S2")
+    assert row["required"] != row["required"] and not row["ok"]
+    notes = {c.name: c.note for c in r.checks}
+    assert "cannot be reached with bars alone" in notes["Flexural strength, hogging, support S2"]
+    assert "too small for this shear" in notes["One-way shear, span 1"]
+    html = api_run(d)["html"]
+    assert "NaN" not in html and 'id="c-bars"' in html and 'id="c-links"' in html
+    assert "Required longitudinal reinforcement" in html and "Required shear reinforcement" in html
+
+
+def test_the_resultant_reinforcement_names_what_governs():
+    from ptconcrete.gui.server import api_run
+    d = tomlio.loads(examples.text("two_span_beam_ec2"))
+    u = analyse(model_from_dict(d)).strength
+    rows = {q["region"]: q for q in u["reinforcement"]}
+    assert rows["span 1"]["governs"] == "strength" and rows["support S2"]["governs"] == "minimum"
+    assert rows["support S2"]["min_text"] == "0.182 % bt·d"
+    assert rows["support S2"]["rho"] == pytest.approx(100 * rows["support S2"]["required"] / (500 * 850))
+    for face in ("bot", "top"):
+        res, gov = u["As_res_" + face], u["governs_" + face]
+        parts = np.maximum(u["As_req_" + face], u["As_min_" + face])
+        assert res == pytest.approx(parts)                    # no cracking rule here: bonded tendons, EC2
+        assert set(np.unique(gov)) <= {0, 1, 3}
+        assert np.all((gov == 1) == ((u["As_req_" + face] >= u["As_min_" + face]) & (res > 0)))
+        assert np.all((gov == 0) == (res == 0))
+    # the largest resultant of a region is the required area of the table
+    assert np.max(u["As_res_top"]) == pytest.approx(rows["support S2"]["required"])
+    assert np.max(u["As_res_bot"]) == pytest.approx(rows["span 1"]["required"])
+    html = api_run(d)["html"]
+    assert 'id="c-rebar"' in html and "governed by strength" in html and "min. 0.182 % bt·d" in html
+    slab = analyse(model_from_dict(tomlio.loads(examples.text("flat_slab_strip_aci")))).strength
+    ends = {q["region"]: q for q in slab["reinforcement"]}
+    assert ends["support S1"]["min_text"] == "0.075 % Acf" and not ends["support S1"]["drawn"]
+    assert ends["span 2"]["min_text"] == "not required" and ends["span 2"]["governs"] == "-"
+    bonded = tomlio.loads(examples.text("stepped_two_span_beam_aci"))
+    bonded["strand"]["bonded"] = True
+    u = analyse(model_from_dict(bonded)).strength
+    assert any(q["crack"] is not None for q in u["reinforcement"])
+    assert {q["governs"] for q in u["reinforcement"]} <= {"strength", "cracking rule", "-"}
+    assert "c-rebar" in api_run(bonded)["html"]
